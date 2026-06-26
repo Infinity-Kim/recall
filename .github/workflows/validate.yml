@@ -1,0 +1,35 @@
+name: validate
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  validate:
+    name: Валидация ядра
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [ '18', '20', '22' ]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Проверка целостности ядра
+        run: node scripts/validate.js
+
+      - name: Smoke-тест CLI (init + doctor в чистой папке)
+        run: |
+          mkdir -p /tmp/recall-it && cd /tmp/recall-it
+          node "$GITHUB_WORKSPACE/bin/recall.js" init demo --domain "CI Domain"
+          cd demo
+          node "$GITHUB_WORKSPACE/bin/recall.js" doctor

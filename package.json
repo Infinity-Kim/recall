@@ -6,7 +6,17 @@
     "recall": "bin/recall.js"
   },
   "scripts": {
-    "recall": "node bin/recall.js"
+    "recall": "node bin/recall.js",
+    "validate": "node scripts/validate.js",
+    "test": "node scripts/validate.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Infinity-Kim/recall.git"
+  },
+  "homepage": "https://github.com/Infinity-Kim/recall#readme",
+  "bugs": {
+    "url": "https://github.com/Infinity-Kim/recall/issues"
   },
   "keywords": [
     "education", "learning", "spaced-repetition", "claude-code", "tutoring",

@@ -2,6 +2,13 @@
 
 **Переиспользуемое педагогическое ядро для AI-обучалок в Claude Code.**
 
+[![validate](https://github.com/Infinity-Kim/recall/actions/workflows/validate.yml/badge.svg)](https://github.com/Infinity-Kim/recall/actions/workflows/validate.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Node](https://img.shields.io/badge/node-%E2%89%A518-339933?logo=node.js&logoColor=white)](package.json)
+![Skills](https://img.shields.io/badge/skills-19-blue)
+![Zero deps](https://img.shields.io/badge/dependencies-0-success)
+[![Built for Claude Code](https://img.shields.io/badge/built%20for-Claude%20Code-d97757)](https://claude.com/claude-code)
+
 > Ученик объясняет своё понимание → наставник дозадаёт вопросы, закрывая пробелы → результат сохраняется и повторяется по интервалам.
 
 `recall` — это не курс. Это **движок обучения**: психология, обратная связь, интервальные повторения, диагностика пробелов, профили ученика. Он не знает, *чему* учит — ты докладываешь область (контент + research), и получаешь готовую адаптивную обучалку.
