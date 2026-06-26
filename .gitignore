@@ -1,0 +1,23 @@
+# Node
+node_modules/
+npm-debug.log*
+*.tgz
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Редакторы
+.vscode/
+.idea/
+*.swp
+
+# Временное
+*.tmp
+*.log
+scratchpad/
+
+# Сгенерированные обучалки (если создаются внутри репо при тесте)
+/test-*/
+/_local-*/

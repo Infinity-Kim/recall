@@ -1,0 +1,13 @@
+{
+  "version": "1.0",
+  "domain": "{{DOMAIN_NAME}}",
+  "description": "Спиральный учебный план области «{{DOMAIN_NAME}}». Заполняется после research (domain-research/). Interleaving (Bjork) + worked examples первыми (Sweller). Тела уроков генерируются lazy скиллом learn при первом обращении и кэшируются в learning/lessons/<id>.md.",
+  "_howto": "Замени lessons ниже на витки спирали своей области. Типы: discovery (знакомство), <тема> (контентные), challenge (практические задачи). Поля урока: id, type, topic, skill (какой контентный скилл ведёт), duration_min, title.",
+  "lessons": [
+    {"id": "D1", "type": "discovery", "topic": "why-and-wow", "skill": "discover", "duration_min": 15, "title": "Зачем это и первое «вау»"},
+    {"id": "D2", "type": "discovery", "topic": "how-it-works", "skill": "discover", "duration_min": 20, "title": "Как область устроена (обзор)"},
+    {"id": "D3", "type": "discovery", "topic": "reading-example", "skill": "discover", "duration_min": 15, "title": "Разбор готового примера (reading)"},
+
+    {"id": "V1.1", "type": "{{DOMAIN_SLUG}}", "topic": "TODO", "skill": "TODO", "duration_min": 20, "title": "Первый виток — заполни после research"}
+  ]
+}

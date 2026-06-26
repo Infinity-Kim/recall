@@ -1,0 +1,25 @@
+{
+  "name": "recall",
+  "version": "1.0.0",
+  "description": "Переиспользуемое педагогическое ядро для AI-обучалок. Ученик объясняет → наставник дозадаёт вопросы → результат повторяется по интервалам.",
+  "bin": {
+    "recall": "bin/recall.js"
+  },
+  "scripts": {
+    "recall": "node bin/recall.js"
+  },
+  "keywords": [
+    "education", "learning", "spaced-repetition", "claude-code", "tutoring",
+    "adaptive-learning", "bkt", "pedagogy", "skills"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "files": [
+    "bin/",
+    "core/",
+    "templates/",
+    "core-files.json"
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "_comment": "BKT-трекинг компетенций области. Ключи зависят от домена — заполняются доменным слоем. Формат каждой: {p_known: 0..1, observations: >=0}. Триггер микроурока: p_known < 0.4 AND observations >= 2.",
+  "{{COMPETENCY_1}}": {"p_known": 0.3, "observations": 0},
+  "{{COMPETENCY_2}}": {"p_known": 0.3, "observations": 0}
+}
