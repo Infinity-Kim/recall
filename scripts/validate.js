@@ -10,6 +10,10 @@
  *  4. Нет «протёкшего» доменного контента в ядро (хардкод System Design вне маркеров).
  *  5. Манифест core-files.json ссылается на существующие пути.
  *  6. CLI запускается и команда help/version работает.
+ *  7. init создаёт обучалку для Claude Code и Codex, doctor зелёный, установленный CLI работает.
+ *  9. Ядро нейтрально к агенту: нет инструкций, которые работают только в Claude Code.
+ *  8. Паритет Claude/Codex: sync, устаревший AGENTS.md, агенты TOML.
+ * 10. Проверки контента doctor: граф, карточки, тренажёры на фикстурах.
  */
 
 const fs = require('fs');
@@ -107,10 +111,18 @@ head('5. Манифест core-files.json');
 try {
   const m = JSON.parse(fs.readFileSync(path.join(ROOT, 'core-files.json'), 'utf8'));
   const all = [...(m.core?.copy || []), ...(m.template?.render || []), ...(m.generated?.copy || [])];
-  for (const { from } of all) {
+  for (const { from, optional } of all) {
     if (fs.existsSync(path.join(ROOT, from))) pass(`источник существует: ${from}`);
+    else if (optional) pass(`опциональный источник пока не создан: ${from}`);
     else fail(`источник не найден: ${from}`);
   }
+  const tos = (m.core?.copy || []).map(e => e.to);
+  for (const need of ['.claude/skills', 'recall-core/bin/recall.js', 'recall-core/bin/core-files.json', 'recall-core/app']) {
+    if (tos.includes(need)) pass(`манифест раскладывает ${need}`);
+    else fail(`манифест не раскладывает ${need}`);
+  }
+  if (m.codex?.skills_mirror?.to === '.agents/skills' && m.codex?.agents_md?.to === 'AGENTS.md') pass('манифест: раздел codex описан');
+  else fail('манифест: нет раздела codex (skills_mirror -> .agents/skills, agents_md -> AGENTS.md)');
 } catch (e) { fail(`core-files.json: ${e.message}`); }
 
 // ── 6. CLI работает ───────────────────────────────────────
@@ -131,7 +143,11 @@ try {
   const built = path.join(tmp, 'smoke');
   // ключевые артефакты на месте
   const must = ['.claude/skills/onboarding/SKILL.md', '.claude/skills/feedback/SKILL.md',
-    'progress/profile.json', 'CLAUDE.md', 'learning/curriculum.json', '.recall.json'];
+    'progress/profile.json', 'CLAUDE.md', 'learning/curriculum.json', '.recall.json',
+    '.agents/skills/onboarding/SKILL.md', '.agents/skills/feedback/SKILL.md', 'AGENTS.md',
+    '.codex/agents/work_reviewer.toml', '.codex/agents/quiz_master.toml',
+    '.claude/agents/work-reviewer.md', 'recall-core/bin/recall.js', 'recall-core/bin/core-files.json',
+    'recall-core/CLAUDE.core.md'];
   let okBuild = true;
   for (const p of must) if (!fs.existsSync(path.join(built, p))) { fail(`init: нет ${p}`); okBuild = false; }
   // плейсхолдеры подставлены
@@ -144,11 +160,127 @@ try {
     { cwd: built, encoding: 'utf8', stdio: 'pipe' });
   if (/Всё в порядке/.test(doctorOut)) pass('init: doctor зелёный');
   else { fail('init: doctor нашёл проблемы'); okBuild = false; }
+  // установленный CLI работает без репо recall рядом
+  const installed = path.join(built, 'recall-core', 'bin', 'recall.js');
+  const instOut = execFileSync('node', [installed, 'doctor'], { cwd: path.join(built, 'progress'), encoding: 'utf8', stdio: 'pipe' });
+  if (/Всё в порядке/.test(instOut)) pass('init: recall-core/bin/recall.js doctor зелёный (папка найдена вверх от cwd)');
+  else { fail('init: установленный CLI doctor нашёл проблемы'); okBuild = false; }
+  try {
+    execFileSync('node', [installed, 'update'], { cwd: built, encoding: 'utf8', stdio: 'pipe' });
+    fail('init: установленный update без --from должен падать');
+  } catch (e) {
+    if (/репо recall/.test(String(e.stdout))) pass('init: update из обучалки без --from - понятная ошибка');
+    else fail(`init: update без --from - неожиданный вывод: ${e.stdout}`);
+  }
+  // команды приложения: без app-файлов - понятная ошибка
+  const noApp = path.join(tmp, 'noapp');
+  fs.cpSync(built, noApp, { recursive: true });
+  fs.rmSync(path.join(noApp, 'recall-core', 'app'), { recursive: true, force: true });
+  for (const [cmd, file] of [['state', 'lib/state.js'], ['train', 'term.js'], ['serve', 'server.js']]) {
+    try {
+      execFileSync('node', [path.join(noApp, 'recall-core', 'bin', 'recall.js'), cmd, '--dir', noApp], { encoding: 'utf8', stdio: 'pipe', timeout: 10000 });
+      fail(`${cmd} без app-файлов должен падать`);
+    } catch (e) {
+      if (String(e.stdout).includes(file)) pass(`${cmd} без ${file}: понятная ошибка`);
+      else fail(`${cmd} без ${file}: неожиданный вывод ${e.stdout}`);
+    }
+  }
   if (okBuild) pass('init: все ключевые артефакты на месте');
+
+  // ── 8. Паритет Claude/Codex ───────────────────────────────
+  head('8. Паритет Claude Code и Codex');
+  const lib = require(path.join(ROOT, 'bin', 'recall.js'));
+  let par = lib.checkCodexParity(built);
+  if (par.problems.length === 0) pass(`паритет после init: ${par.skills} скиллов, ${par.agents} агентов`);
+  else fail(`паритет после init: ${par.problems.join('; ')}`);
+  const coreSkills = fs.readdirSync(skillsDir).filter(d => fs.existsSync(path.join(skillsDir, d, 'SKILL.md')));
+  const mirrored = coreSkills.filter(d => fs.existsSync(path.join(built, '.agents', 'skills', d, 'SKILL.md')));
+  if (mirrored.length === coreSkills.length) pass(`все ${coreSkills.length} скиллов ядра есть в .agents/skills`);
+  else fail(`в .agents/skills ${mirrored.length} из ${coreSkills.length} скиллов ядра`);
+  // правка CLAUDE.md -> AGENTS.md устарел -> sync чинит
+  fs.appendFileSync(path.join(built, 'CLAUDE.md'), '\n- новое правило домена\n');
+  fs.mkdirSync(path.join(built, '.claude', 'skills', 'dom-x'), { recursive: true });
+  fs.writeFileSync(path.join(built, '.claude', 'skills', 'dom-x', 'SKILL.md'), '---\nname: dom-x\ndescription: доменный скилл\n---\nтекст\n');
+  par = lib.checkCodexParity(built);
+  if (par.problems.some(p => /AGENTS\.md устарел/.test(p)) && par.problems.some(p => /dom-x/.test(p))) pass('doctor ловит устаревший AGENTS.md и новый скилл без копии');
+  else fail(`doctor не поймал рассинхрон: ${par.problems.join('; ')}`);
+  execFileSync('node', [installed, 'sync'], { cwd: built, encoding: 'utf8', stdio: 'pipe' });
+  par = lib.checkCodexParity(built);
+  if (par.problems.length === 0) pass('sync восстанавливает паритет');
+  else fail(`после sync: ${par.problems.join('; ')}`);
+  const agentsMd = fs.readFileSync(path.join(built, 'AGENTS.md'), 'utf8');
+  if (agentsMd.includes('новое правило домена') && agentsMd.includes('recall-core — доменно-независимые')) pass('AGENTS.md = CLAUDE.md + CLAUDE.core.md');
+  else fail('AGENTS.md не содержит обе части');
+  const toml = fs.readFileSync(path.join(built, '.codex', 'agents', 'work_reviewer.toml'), 'utf8');
+  if (/^name = "work_reviewer"$/m.test(toml) && /^description = "/m.test(toml) && /^developer_instructions = '''/m.test(toml)) pass('work_reviewer.toml: name, description, developer_instructions');
+  else fail('work_reviewer.toml без обязательных полей Codex');
+  const reflectYaml = path.join(built, '.agents', 'skills', 'reflect', 'agents', 'openai.yaml');
+  if (fs.existsSync(reflectYaml) && /allow_implicit_invocation: false/.test(fs.readFileSync(reflectYaml, 'utf8'))) pass('disable-model-invocation -> agents/openai.yaml');
+  else fail('нет agents/openai.yaml для скилла с disable-model-invocation');
+  const before = fs.readFileSync(path.join(built, 'CLAUDE.md'), 'utf8');
+  execFileSync('node', [path.join(ROOT, 'bin', 'recall.js'), 'update', '--dir', built], { encoding: 'utf8', stdio: 'pipe' });
+  if (fs.readFileSync(path.join(built, 'CLAUDE.md'), 'utf8') === before) pass('update не трогает CLAUDE.md');
+  else fail('update изменил CLAUDE.md');
+  if (fs.existsSync(path.join(built, '.agents', 'skills', 'dom-x', 'SKILL.md'))) pass('update зеркалит доменные скиллы');
+  else fail('update потерял доменный скилл в .agents/skills');
 } catch (e) {
   fail(`init smoke-тест упал: ${e.message}`);
 } finally {
   try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+}
+
+// ── 9. Нейтральность ядра к агенту ────────────────────────
+head('9. Ядро для двух агентов');
+const CLAUDE_ONLY = /AskUserQuestion|Agent tool|subagent_type|основной Claude|Что делает Claude|ответа Claude|mcp__/;
+let onlyClaude = 0;
+for (const f of walk(path.join(ROOT, 'core', 'skills'), '.md').concat(walk(path.join(ROOT, 'core', 'agents'), '.md'))) {
+  const lines = fs.readFileSync(f, 'utf8').split('\n');
+  lines.forEach((l, i) => {
+    // строка, где названы оба агента или дан запасной путь, - нейтральна
+    if (CLAUDE_ONLY.test(l) && !/Codex|Иначе|иначе/.test(l)) { fail(`${rel(f)}:${i + 1}: инструмент только Claude Code без пути для Codex`); onlyClaude++; }
+  });
+}
+if (onlyClaude === 0) pass('инструменты Claude Code упомянуты только вместе с путём для Codex');
+const coreMd = fs.readFileSync(path.join(ROOT, 'core', 'CLAUDE.core.md'), 'utf8');
+if (/## Claude Code и Codex/.test(coreMd) && /\.agents\/skills/.test(coreMd)) pass('CLAUDE.core.md: раздел «Claude Code и Codex»');
+else fail('CLAUDE.core.md: нет раздела «Claude Code и Codex»');
+
+// ── 10. Проверки контента ─────────────────────────────────
+head('10. Проверки контента (doctor)');
+{
+  const lib = require(path.join(ROOT, 'bin', 'recall.js'));
+  const fx = fs.mkdtempSync(path.join(require('os').tmpdir(), 'recall-content-'));
+  const w = (p, v) => { fs.mkdirSync(path.dirname(path.join(fx, p)), { recursive: true }); fs.writeFileSync(path.join(fx, p), JSON.stringify(v)); };
+  const graph = { version: 1, sections: [{ id: 'db', title: 'БД', order: 1 }],
+    nodes: [{ id: 'db.a', title: 'A', section: 'db', turn: 1, summary: 's' }, { id: 'db.b', title: 'B', section: 'db', turn: 2, summary: 's' }],
+    edges: [{ from: 'db.a', to: 'db.b', type: 'requires' }] };
+  try {
+    w('learning/graph.json', graph);
+    w('learning/cards/fund-db.json', [
+      { id: 'c1', node: 'db.a', type: 'qa', front: 'q', back: 'a' },
+      { id: 'c2', node: 'db.b', type: 'choice', front: 'q', choices: ['x', 'y'], answer: 1 },
+      { id: 'c3', node: 'db.a', type: 'cloze', front: 'лаг {{c1::реплики}}', back: '' }]);
+    w('trainers/fund-x.json', { id: 'fund-x', type: 'schema', title: 'X', nodes: ['db.a'], brief: 'b',
+      palette: ['client', 'service', 'cache'], rules: [{ id: 'r1', kind: 'requires_component', params: { type: 'cache' }, message: 'm' }],
+      reference: { nodes: [{ id: 'n1', type: 'client' }, { id: 'n2', type: 'service' }], edges: [{ from: 'n1', to: 'n2', protocol: 'http' }] } });
+    w('trainers/fund-y.json', { id: 'fund-y', type: 'estimate', title: 'Y', nodes: ['db.b'], questions: [{ ask: 'rps', answer: 100, tolerance: 0.5 }] });
+    w('learning/interview-bank.json', [{ id: 'q1', question: 'Что такое индекс?', node: 'db.a', level: 'middle', tracks: ['go'] }]);
+    let r = lib.checkContent(fx);
+    if (r.errors.length === 0 && r.stats.cards === 3 && r.stats.trainers === 2) pass('валидный контент проходит');
+    else fail(`валидный контент: ${r.errors.join('; ')}`);
+    // ломаем
+    graph.edges.push({ from: 'db.b', to: 'db.a', type: 'requires' }, { from: 'db.a', to: 'db.z', type: 'related' });
+    graph.nodes.push({ id: 'db.c', title: 'C', section: 'nope', turn: 5 });
+    w('learning/graph.json', graph);
+    w('learning/cards/fund-bad.json', [{ id: 'c1', node: 'db.q', type: 'choice', front: 'q', choices: ['x'], answer: 3 }]);
+    w('trainers/fund-z.json', { id: 'fund-z', type: 'scenario', title: 'Z', nodes: ['db.a'], steps: [{ situation: 's', options: [{ text: 'a' }, { text: 'b' }] }] });
+    r = lib.checkContent(fx);
+    const expectErr = [/цикл по requires/, /узла db\.z нет/, /секции nope нет/, /turn должен быть/, /c1: id повторяется/, /узла db\.q нет/, /нет верного варианта/, /choice без choices/];
+    for (const re of expectErr) {
+      if (r.errors.some(e => re.test(e))) pass(`ловит: ${re.source.replace(/\\/g, '')}`);
+      else fail(`не ловит ${re}: ${r.errors.join('; ')}`);
+    }
+  } finally { fs.rmSync(fx, { recursive: true, force: true }); }
 }
 
 // ── Итог ──────────────────────────────────────────────────

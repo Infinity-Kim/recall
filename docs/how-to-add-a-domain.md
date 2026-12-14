@@ -10,16 +10,16 @@
 node bin/recall.js init my-course --domain "Название области" --lang русский
 cd my-course
 ```
-Появится структура: ядро в `.claude/skills/` + `recall-core/`, состояние в `progress/`, плейсхолдеры домена (`CLAUDE.md`, `learning/curriculum.json`, `challenges/`).
+Появится структура: ядро в `.claude/skills/` + `recall-core/`, состояние в `progress/`, плейсхолдеры домена (`CLAUDE.md`, `learning/curriculum.json`, `challenges/`). Для Codex - `AGENTS.md`, `.agents/skills/`, `.codex/agents/`. CLI - в `recall-core/bin/recall.js`.
 
 ## 2. Собери research по области
 ```bash
 node bin/recall.js research --domain "Название области"
 ```
-Это создаст `domain-research/RESEARCH-BRIEF.md`. Открой обучалку в Claude Code и попроси:
+Это создаст `domain-research/RESEARCH-BRIEF.md`. Открой обучалку в Claude Code или Codex и попроси:
 > «Запусти deep research по брифу domain-research/RESEARCH-BRIEF.md»
 
-Claude соберёт: канон тем, уровни сложности, типовые задачи, компетенции области, педагогическую специфику. Результат — в `domain-research/`.
+Агент соберёт: канон тем, уровни сложности, типовые задачи, компетенции области, педагогическую специфику. Результат - в `domain-research/`.
 
 ## 3. Определи компетенции области
 Из research выпиши 8-12 **наблюдаемых** компетенций (что отличает новичка от мастера, видно по рассуждению/работе). Впиши их ключами в:
@@ -50,14 +50,17 @@ Claude соберёт: канон тем, уровни сложности, ти�
 ## 7. Наполни банк задач
 `challenges/README.md` — таблица задач от простых к сложным, с привязкой к компетенциям.
 
-## 8. Проверь и запусти
+## 8. Собери копии для Codex, проверь и запусти
 ```bash
-node bin/recall.js doctor
+node recall-core/bin/recall.js sync     # AGENTS.md, .agents/skills, .codex/agents
+node recall-core/bin/recall.js doctor
 ```
-Зелёный → открой папку в Claude Code → `/onboarding`.
+Зелёный - открой папку в Claude Code (`/onboarding`) или Codex (`$onboarding`). Веб - `node recall-core/bin/recall.js serve`.
+
+`doctor` проверяет и контент, если он есть: `learning/graph.json` и `graph.parts/`, `learning/cards/`, `learning/interview-bank.json`, `trainers/`. Ловит: нет обязательных полей, ссылку на несуществующий узел графа, ребро на несуществующий узел, цикл по `requires`, повтор id, тип компонента или протокола вне каталога, тренажёр без верного ответа.
 
 ## Что НЕ нужно трогать
-Ядро (`.claude/skills/` педагогические, `recall-core/`, `progress-schema`) — не редактируй вручную. Оно обновляется через `recall update`. Если правишь ядро — твои правки затрутся при обновлении. Доменное (контентные скиллы, curriculum, research, CLAUDE.md domain-части) — твоё, не трогается обновлением.
+Ядро (`.claude/skills/` педагогические, `recall-core/`, `progress-schema`) не редактируй вручную: оно обновляется через `recall update`, и правки затрутся. Копии для Codex (`AGENTS.md`, `.agents/skills/`, `.codex/agents/`) тоже не правь - их пересобирает `sync`. Доменное (контентные скиллы, curriculum, research, доменная часть CLAUDE.md) - твоё, обновление его не трогает.
 
 ## Адаптация под разные области
 - **Область с trade-offs** (проектирование, стратегия) → feedback в режиме «какой выбор и почему», think-aloud, worked examples, диаграммы.

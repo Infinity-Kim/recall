@@ -82,4 +82,4 @@ description: >-
 
 - **`spaced-review`** — движок и items
 - **`feedback`** — правила реакций
-- **Субагент `quiz-master`** — делегировать генерацию вопросов в отдельный контекст. См. `.claude/agents/quiz-master.md`.
+- **Субагент `quiz-master`** — делегировать генерацию вопросов в отдельный контекст. Инструкции - `.claude/agents/quiz-master.md`. В Claude Code это субагент `quiz-master`, в Codex - сабагент `quiz_master` (`.codex/agents/`). Если сабагентов нет - сгенерируй вопросы сам по тем же инструкциям.

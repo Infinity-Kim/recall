@@ -9,7 +9,7 @@ description: >-
   на trade-off ("какой компромисс ты выбрал и обосновал ли"). Скилл
   читает profile.learner_profile и подстраивает подачу. Основан на
   Mueller & Dweck (процессная похвала), Cohen et al. (мудрая обратная связь),
-  Keith & Frese (error climate). БЕЗ этого скилла Claude скатывается в
+  Keith & Frese (error climate). БЕЗ этого скилла наставник скатывается в
   generic "молодец!" или в "это неправильно" — и ломает педагогический
   контракт. Триггерься щедро.
 user-invocable: false

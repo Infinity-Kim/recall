@@ -10,11 +10,16 @@ on:
 jobs:
   validate:
     name: Валидация ядра
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        node-version: [ '18', '20', '22' ]
+        # веб и state используют node:sqlite: без флага он есть с Node 22.13
+        node-version: [ '22', '24' ]
+        os: [ ubuntu-latest ]
+        include:
+          - node-version: '22'
+            os: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -24,12 +29,26 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
 
-      - name: Проверка целостности ядра
+      - name: Проверка ядра, паритета Claude/Codex и контента
         run: node scripts/validate.js
 
-      - name: Smoke-тест CLI (init + doctor в чистой папке)
+      - name: Smoke-тест CLI (init, doctor, sync в чистой папке)
+        shell: bash
         run: |
-          mkdir -p /tmp/recall-it && cd /tmp/recall-it
+          WORK="$RUNNER_TEMP/recall-it"
+          mkdir -p "$WORK" && cd "$WORK"
           node "$GITHUB_WORKSPACE/bin/recall.js" init demo --domain "CI Domain"
           cd demo
-          node "$GITHUB_WORKSPACE/bin/recall.js" doctor
+          test -f AGENTS.md
+          test -f .agents/skills/onboarding/SKILL.md
+          test -f .codex/agents/work_reviewer.toml
+          node recall-core/bin/recall.js doctor
+          node recall-core/bin/recall.js sync
+          node recall-core/bin/recall.js doctor
+          node "$GITHUB_WORKSPACE/bin/recall.js" update --dir .
+          git diff --no-index --quiet .claude/skills/onboarding .agents/skills/onboarding
+
+      - name: Тесты приложения (если есть)
+        shell: bash
+        run: |
+          if ls core/app/test/*.test.js >/dev/null 2>&1; then node --test "core/app/test/**/*.test.js"; else echo "тестов приложения нет"; fi

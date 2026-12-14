@@ -1,26 +1,93 @@
 {
-  "_comment": "Манифест файлов для CLI recall. core = копируется при init и перезаписывается при update (ядро). template = копируется при init как плейсхолдер, НЕ трогается при update (домен правит). generated = создаётся пустым при init из progress-schema (состояние ученика).",
-  "version": "1.0",
-
+  "_comment": "Манифест файлов для CLI recall. core = копируется при init и перезаписывается при update (ядро). template = копируется при init как плейсхолдер, НЕ трогается при update (домен правит). generated = создаётся пустым при init из progress-schema (состояние ученика). codex = копии для OpenAI Codex, пересобираются при init, update и sync.",
+  "version": "1.1",
   "core": {
-    "_desc": "Ядро. Источник: recall/core/. Назначение в обучалке: .claude/skills, .claude/agents. Перезаписывается при update.",
+    "_desc": "Ядро. Источник: репо recall. Назначение: .claude/skills, .claude/agents, recall-core/. Перезаписывается при update. optional - источника может не быть; clean - папка назначения пересобирается целиком.",
     "copy": [
-      { "from": "core/skills", "to": ".claude/skills" },
-      { "from": "core/agents", "to": ".claude/agents" },
-      { "from": "core/research", "to": "recall-core/research" },
-      { "from": "core/MANIFEST.md", "to": "recall-core/MANIFEST.md" },
-      { "from": "core/CLAUDE.core.md", "to": "recall-core/CLAUDE.core.md" }
+      {
+        "from": "core/skills",
+        "to": ".claude/skills"
+      },
+      {
+        "from": "core/agents",
+        "to": ".claude/agents"
+      },
+      {
+        "from": "core/research",
+        "to": "recall-core/research"
+      },
+      {
+        "from": "core/MANIFEST.md",
+        "to": "recall-core/MANIFEST.md"
+      },
+      {
+        "from": "core/CLAUDE.core.md",
+        "to": "recall-core/CLAUDE.core.md"
+      },
+      {
+        "from": "core/app",
+        "to": "recall-core/app",
+        "optional": true,
+        "clean": true
+      },
+      {
+        "from": "bin/recall.js",
+        "to": "recall-core/bin/recall.js"
+      },
+      {
+        "from": "core-files.json",
+        "to": "recall-core/bin/core-files.json"
+      }
     ]
   },
-
+  "codex": {
+    "_desc": "Копии для Codex. Источник - файлы обучалки после раскладки ядра, поэтому домен попадает туда же. Делает bin/recall.js (syncCodex), doctor проверяет паритет.",
+    "skills_mirror": {
+      "from": ".claude/skills",
+      "to": ".agents/skills",
+      "note": "зеркало целиком; disable-model-invocation: true -> agents/openai.yaml policy.allow_implicit_invocation: false"
+    },
+    "agents": {
+      "from": ".claude/agents/*.md",
+      "to": ".codex/agents/<name_with_underscores>.toml",
+      "fields": [
+        "name",
+        "description",
+        "developer_instructions"
+      ]
+    },
+    "agents_md": {
+      "sources": [
+        "CLAUDE.md",
+        "recall-core/CLAUDE.core.md"
+      ],
+      "to": "AGENTS.md",
+      "max_bytes": 32768
+    }
+  },
   "template": {
     "_desc": "Плейсхолдеры домена. Копируются при init, НЕ трогаются при update. Пользователь/research наполняет.",
     "render": [
-      { "from": "templates/CLAUDE.md", "to": "CLAUDE.md" },
-      { "from": "templates/README.md", "to": "README.md" },
-      { "from": "templates/curriculum.json", "to": "learning/curriculum.json" },
-      { "from": "templates/domain-skill.template.md", "to": ".claude/skills/_domain-skill-EXAMPLE/SKILL.md" },
-      { "from": "templates/challenges-README.md", "to": "challenges/README.md" }
+      {
+        "from": "templates/CLAUDE.md",
+        "to": "CLAUDE.md"
+      },
+      {
+        "from": "templates/README.md",
+        "to": "README.md"
+      },
+      {
+        "from": "templates/curriculum.json",
+        "to": "learning/curriculum.json"
+      },
+      {
+        "from": "templates/domain-skill.template.md",
+        "to": ".claude/skills/_domain-skill-EXAMPLE/SKILL.md"
+      },
+      {
+        "from": "templates/challenges-README.md",
+        "to": "challenges/README.md"
+      }
     ],
     "mkdir": [
       "domain-research",
@@ -28,23 +95,51 @@
       "diagrams"
     ]
   },
-
   "generated": {
     "_desc": "Состояние ученика. Создаётся пустым из progress-schema при init. update НЕ трогает (это данные ученика).",
     "copy": [
-      { "from": "core/progress-schema/profile.json", "to": "progress/profile.json" },
-      { "from": "core/progress-schema/competencies.json", "to": "progress/competencies.json" },
-      { "from": "core/progress-schema/scaffolding_level.json", "to": "progress/scaffolding_level.json" },
-      { "from": "core/progress-schema/spaced_review.json", "to": "progress/spaced_review.json" },
-      { "from": "core/progress-schema/mistakes_log.json", "to": "progress/mistakes_log.json" },
-      { "from": "core/progress-schema/attention_metrics.json", "to": "progress/attention_metrics.json" },
-      { "from": "core/progress-schema/reflection_log.json", "to": "progress/reflection_log.json" },
-      { "from": "core/progress-schema/completed_lessons.json", "to": "progress/completed_lessons.json" },
-      { "from": "core/progress-schema/solved_challenges.json", "to": "progress/solved_challenges.json" },
-      { "from": "core/progress-schema/README.md", "to": "progress/README.md" }
+      {
+        "from": "core/progress-schema/profile.json",
+        "to": "progress/profile.json"
+      },
+      {
+        "from": "core/progress-schema/competencies.json",
+        "to": "progress/competencies.json"
+      },
+      {
+        "from": "core/progress-schema/scaffolding_level.json",
+        "to": "progress/scaffolding_level.json"
+      },
+      {
+        "from": "core/progress-schema/spaced_review.json",
+        "to": "progress/spaced_review.json"
+      },
+      {
+        "from": "core/progress-schema/mistakes_log.json",
+        "to": "progress/mistakes_log.json"
+      },
+      {
+        "from": "core/progress-schema/attention_metrics.json",
+        "to": "progress/attention_metrics.json"
+      },
+      {
+        "from": "core/progress-schema/reflection_log.json",
+        "to": "progress/reflection_log.json"
+      },
+      {
+        "from": "core/progress-schema/completed_lessons.json",
+        "to": "progress/completed_lessons.json"
+      },
+      {
+        "from": "core/progress-schema/solved_challenges.json",
+        "to": "progress/solved_challenges.json"
+      },
+      {
+        "from": "core/progress-schema/README.md",
+        "to": "progress/README.md"
+      }
     ]
   },
-
   "placeholders": {
     "_desc": "Токены, подставляемые при init в template-файлы. Значения берутся из --domain и флагов.",
     "DOMAIN_NAME": "название области (--domain), напр. 'System Design'",

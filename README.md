@@ -1,13 +1,14 @@
 # recall
 
-**Переиспользуемое педагогическое ядро для AI-обучалок в Claude Code.**
+**Переиспользуемое педагогическое ядро для AI-обучалок. Работает в Claude Code и OpenAI Codex, плюс веб и терминал.**
 
 [![validate](https://github.com/Infinity-Kim/recall/actions/workflows/validate.yml/badge.svg)](https://github.com/Infinity-Kim/recall/actions/workflows/validate.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Node](https://img.shields.io/badge/node-%E2%89%A518-339933?logo=node.js&logoColor=white)](package.json)
+[![Node](https://img.shields.io/badge/node-%E2%89%A522.5-339933?logo=node.js&logoColor=white)](package.json)
 ![Skills](https://img.shields.io/badge/skills-19-blue)
 ![Zero deps](https://img.shields.io/badge/dependencies-0-success)
-[![Built for Claude Code](https://img.shields.io/badge/built%20for-Claude%20Code-d97757)](https://claude.com/claude-code)
+[![Claude Code](https://img.shields.io/badge/Claude%20Code-d97757)](https://claude.com/claude-code)
+[![Codex](https://img.shields.io/badge/OpenAI-Codex-412991)](https://developers.openai.com/codex)
 
 > Ученик объясняет своё понимание → наставник дозадаёт вопросы, закрывая пробелы → результат сохраняется и повторяется по интервалам.
 
@@ -35,7 +36,7 @@ recall (ядро: как учить) + домен (контент + research: ч
 
 ## Установка и использование
 
-Зависимостей нет — нужен только Node ≥ 18.
+Зависимостей нет - нужен только Node 22.5 или новее (веб и state используют встроенный `node:sqlite`, без флага он есть с 22.13).
 
 ```bash
 git clone <repo> recall
@@ -50,14 +51,47 @@ node bin/recall.js research --domain "Название области"
 # докатить обновлённое ядро в существующую обучалку (не трогает твой контент)
 node bin/recall.js update --dir path/to/course
 
-# проверить целостность обучалки
+# проверить обучалку: паритет Claude/Codex, AGENTS.md, Node, граф, карточки, тренажёры
 node bin/recall.js doctor --dir path/to/course
 ```
 
+`init` кладёт CLI в обучалку: `recall-core/bin/recall.js`. Дальше всё, кроме `init` и `update`, запускается из обучалки без репо recall рядом. `update` берёт ядро из репо: `node <recall>/bin/recall.js update --dir .` или `node recall-core/bin/recall.js update --from <recall>`.
+
 После `init`:
-1. (Опц.) запусти research по домену — Claude разложит область на канон, уровни, задачи, компетенции.
-2. Наполни контентные скиллы области и `learning/curriculum.json`.
-3. Открой папку в **Claude Code** → команда `/onboarding`.
+1. (Опц.) запусти research по домену - агент разложит область на канон, уровни, задачи, компетенции.
+2. Наполни контентные скиллы области в `.claude/skills/` и `learning/curriculum.json`, затем `node recall-core/bin/recall.js sync`.
+3. Открой папку в **Claude Code** (`/onboarding`) или в **Codex** (`$onboarding`).
+
+## Claude Code и Codex
+
+Одна обучалка, одни инструкции, одно состояние. Источник правды - файлы Claude Code, копии для Codex собирает `recall sync` (его же вызывают `init` и `update`).
+
+| Что | Claude Code | Codex |
+|---|---|---|
+| Инструкции | `CLAUDE.md` + `recall-core/CLAUDE.core.md` | `AGENTS.md` - склейка обоих |
+| Скиллы | `.claude/skills/<имя>/`, вызов `/имя` | `.agents/skills/<имя>/`, вызов `$имя` |
+| Субагенты | `.claude/agents/work-reviewer.md`, `quiz-master.md` | `.codex/agents/work_reviewer.toml`, `quiz_master.toml` |
+| Скилл только по вызову | `disable-model-invocation: true` | `agents/openai.yaml`: `allow_implicit_invocation: false` |
+
+- Правь только `CLAUDE.md` и `.claude/`. `AGENTS.md`, `.agents/skills` и `.codex/agents` пересобираются и правки в них затрутся.
+- `doctor` сравнивает копии с источником и пишет, что разошлось.
+- Codex читает AGENTS.md до 32 KiB (`project_doc_max_bytes`), `doctor` предупреждает о превышении.
+- Агентов из `.codex/` Codex грузит только в доверенном проекте. Без них скиллы review и quiz делают ту же работу в основном агенте.
+- Где нужен вопрос с вариантами, ядро пишет: есть такой инструмент у агента - используй, иначе пронумерованный список в тексте.
+
+Подробности и ссылки на документацию Codex - [docs/claude-code-and-codex.md](docs/claude-code-and-codex.md).
+
+## Веб и терминал
+
+Из папки обучалки:
+
+```bash
+node recall-core/bin/recall.js serve            # веб на http://localhost:4317, порт: --port
+node recall-core/bin/recall.js train            # тренажёр в терминале
+node recall-core/bin/recall.js state <команда>  # состояние для агентов, печатает JSON
+```
+
+Веб, терминал и оба агента пишут в одно состояние: `progress/*.json` и `progress/recall.db` (SQLite). Агент читает и пишет базу через `state`, а не напрямую. Код приложения лежит в `core/app/` и раскладывается в `recall-core/app/`.
 
 ## Как это работает
 
@@ -84,9 +118,10 @@ recall/
 │   ├── CLAUDE.core.md    # доменно-независимые инструкции
 │   └── MANIFEST.md       # что ядро, что домен
 ├── templates/            # плейсхолдеры домена (CLAUDE.md, curriculum, скилл-шаблон)
-├── bin/recall.js         # CLI (init / update / research / doctor)
+├── core/app/             # веб, state и терминальный тренажёр, в обучалке - recall-core/app/
+├── bin/recall.js         # CLI: init, update, sync, doctor, serve, state, train, research
 ├── examples/             # примеры обучалок поверх ядра
-├── docs/                 # как добавить домен
+├── docs/                 # как добавить домен, Claude Code и Codex
 └── core-files.json       # манифест файлов для CLI
 ```
 
