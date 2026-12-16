@@ -101,6 +101,16 @@ const MIGRATIONS = [
   ALTER TABLE tracker ADD COLUMN url TEXT;
   ALTER TABLE tracker ADD COLUMN max_stage TEXT;
   `,
+  // 3: дневные снимки компетенций - база для «доказательств роста» (было - стало)
+  `
+  CREATE TABLE IF NOT EXISTS competency_history (
+    date TEXT NOT NULL,
+    key TEXT NOT NULL,
+    p_known REAL NOT NULL,
+    observations INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (date, key)
+  );
+  `,
 ];
 
 const SCHEMA_VERSION = MIGRATIONS.length;

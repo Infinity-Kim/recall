@@ -157,6 +157,11 @@ function buildRoutes(r) {
   add('GET', '/api/events', (c) => r.events({ kind: q(c, 'kind'), limit: Number(q(c, 'limit', 50)) }));
   add('POST', '/api/events', (c) => r.event(c.body?.kind, c.body?.payload));
   add('GET', '/api/progress', () => r.progress());
+  add('GET', '/api/growth', (c) => r.growth({ limit: Number(q(c, 'limit', 20)) }));
+  add('GET', '/api/livecoding', () => r.livecodingList());
+  add('GET', '/api/livecoding/:id', (c) => r.livecodingShow(c.params.id));
+  add('POST', '/api/mistakes/seed', (c) => r.seedMistakes(c.body));
+  add('POST', '/api/reflection', (c) => r.reflectionAdd(c.body));
   add('GET', '/api/offer-plan', () => ({ markdown: r.content.offerPlan() }));
   add('GET', '/api/files/progress', () => r.content.progressAll());
   add('GET', '/api/meta', () => ({ stages: STAGES, dir: r.dir, modules: listModules() }));

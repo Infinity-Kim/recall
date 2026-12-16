@@ -77,17 +77,22 @@ class Content {
     const errors = [];
     const main = cachedJson(this.p('learning', 'graph.json'), null);
     if (main.error) errors.push(main.error);
+    const partsDir = this.p('learning', 'graph.parts');
+    const parts = listFiles(partsDir).map((f) => {
+      const r = cachedJson(path.join(partsDir, f), null);
+      if (r.error) errors.push(r.error);
+      return r.value;
+    });
     let g = main.value;
     let source = 'learning/graph.json';
     if (!g) {
-      const partsDir = this.p('learning', 'graph.parts');
-      const parts = listFiles(partsDir).map((f) => {
-        const r = cachedJson(path.join(partsDir, f), null);
-        if (r.error) errors.push(r.error);
-        return r.value;
-      });
       g = mergeGraphs(parts);
       source = parts.length ? 'learning/graph.parts/*.json' : null;
+    } else if (parts.length) {
+      // graph.json главнее; узлы и рёбра частей, которых в нём ещё нет, добавляются
+      const before = (g.nodes || []).length + (g.edges || []).length;
+      g = mergeGraphs([g, ...parts]);
+      if (g.nodes.length + g.edges.length > before) source = 'learning/graph.json + graph.parts';
     }
     const graph = {
       version: g.version || 1,
@@ -152,6 +157,39 @@ class Content {
     return { value: r.value, errors: r.error ? [r.error] : [] };
   }
 
+  /** Задачи лайвкодинга: livecoding/<id>/README.md (+ необязательный meta.json). */
+  livecoding() {
+    const root = this.p('livecoding');
+    let dirs = [];
+    try {
+      dirs = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.') && !d.name.startsWith('_'));
+    } catch {
+      return [];
+    }
+    const out = [];
+    for (const d of dirs.map((x) => x.name).sort()) {
+      const readme = cachedText(path.join(root, d, 'README.md'));
+      if (readme == null) continue;
+      const meta = cachedJson(path.join(root, d, 'meta.json'), {}).value || {};
+      const h1 = /^#\s+(.+)$/m.exec(readme);
+      const para = readme
+        .split(/\n\s*\n/)
+        .map((x) => x.trim())
+        .find((x) => x && !x.startsWith('#') && !x.startsWith('```'));
+      out.push({
+        id: d,
+        title: meta.title || (h1 ? h1[1].trim() : d),
+        summary: meta.summary || (para ? para.replace(/`/g, '').replace(/\s+/g, ' ').slice(0, 220) : null),
+        nodes: Array.isArray(meta.nodes) ? meta.nodes : [],
+        day: meta.day ?? null,
+        level: meta.level ?? null,
+        path: `livecoding/${d}`,
+        readme,
+      });
+    }
+    return out;
+  }
+
   offerPlan() {
     return cachedText(this.p('learning', 'offer-plan.md'));
   }
@@ -204,6 +242,7 @@ class Content {
     walk('learning');
     walk('trainers');
     walk('progress');
+    walk('livecoding');
     return parts.sort().join('|');
   }
 }

@@ -265,6 +265,8 @@ class Recall {
         next_step: funnel.next_step,
       },
       progress: this.nodeStatusCounts(snap),
+      livecoding: this.livecodingOfDay(snap, info.day, curDay, todayIds),
+      growth: this.growth({ snap, limit: 6 }),
       warnings: snap.errors,
     };
   }
@@ -283,7 +285,7 @@ class Recall {
     const applyLeft = Math.max(0, funnel.daily_target - funnel.applied_today);
     rest.push({
       kind: 'funnel',
-      title: applyLeft ? `Воронка: ${applyLeft} откликов${funnel.overdue.length ? `, ${funnel.overdue.length} просроченных шагов` : ''}` : 'Воронка: цель по откликам на сегодня выполнена, разобрать ответы',
+      title: applyLeft ? `Воронка: ${plural(applyLeft, 'отклик', 'отклика', 'откликов')}${funnel.overdue.length ? `, просрочено шагов: ${funnel.overdue.length}` : ''}` : 'Воронка: цель по откликам на сегодня выполнена, разобрать ответы',
       minutes: 30,
     });
     const used = blocks[0].minutes + rest.reduce((a, b) => a + b.minutes, 0);
@@ -333,7 +335,11 @@ class Recall {
     dueCards.sort((a, b) => Date.parse(a.st.due) - Date.parse(b.st.due));
     const nodeById = new Map(snap.graph.nodes.map((n) => [n.id, n]));
     const order = new Map(this.sortNodes(snap, snap.graph.nodes).map((n, i) => [n.id, i]));
+    const prio = (c) => ((c.tags || []).includes('mistake') ? ((c.tags || []).includes('high') ? 0 : 1) : 2);
     newCards.sort((a, b) => {
+      const pa = prio(a.c);
+      const pb = prio(b.c);
+      if (pa !== pb && (pa === 0 || pb === 0)) return pa - pb;
       const ta = todayIds.has(a.c.node) ? 0 : 1;
       const tb = todayIds.has(b.c.node) ? 0 : 1;
       if (ta !== tb) return ta - tb;
@@ -710,6 +716,274 @@ class Recall {
     return { id: Number(r.lastInsertRowid), question_id: id, ts, grade: g, feedback: feedback ?? null };
   }
 
+  // ── лайвкодинг ──────────────────────────────────────────
+  /** trainer_id попыток задачи лайвкодинга в trainer_attempts. */
+  static lcTrainerId(id) {
+    return `livecoding:${id}`;
+  }
+
+  livecodingList() {
+    const tasks = this.content.livecoding();
+    const stats = new Map();
+    for (const r of this.db
+      .prepare(`SELECT trainer_id, COUNT(*) AS n, MAX(score) AS best, MAX(ts) AS last_ts FROM trainer_attempts WHERE trainer_id LIKE 'livecoding:%' GROUP BY trainer_id`)
+      .all())
+      stats.set(r.trainer_id, r);
+    return {
+      tasks: tasks.map((t) => {
+        const st = stats.get(Recall.lcTrainerId(t.id));
+        const best = st ? normScore(st.best) : null;
+        const { readme, ...rest } = t;
+        return {
+          ...rest,
+          command: `node --test ${t.path}`,
+          attempts: st ? st.n : 0,
+          best,
+          last_ts: st ? st.last_ts : null,
+          status: best == null ? 'new' : best >= 1 ? 'solved' : 'tried',
+        };
+      }),
+    };
+  }
+
+  livecodingShow(id) {
+    const t = this.content.livecoding().find((x) => x.id === id);
+    if (!t) throw new UserError(`нет задачи livecoding/${id}`);
+    return { ...t, command: `node --test ${t.path}`, attempts: this.attempts({ trainer: Recall.lcTrainerId(id) }).attempts };
+  }
+
+  livecodingOfDay(snap, day, curDay, todayIds) {
+    const { tasks } = this.livecodingList();
+    if (!tasks.length) return null;
+    let t = curDay && curDay.livecoding ? tasks.find((x) => x.id === curDay.livecoding) : null;
+    if (!t) t = tasks.find((x) => x.status !== 'solved' && Number(x.day) === day);
+    if (!t) t = tasks.find((x) => x.status !== 'solved' && x.nodes.some((n) => todayIds.has(n)));
+    if (!t) t = tasks.find((x) => x.status !== 'solved');
+    return t || null;
+  }
+
+  // ── доказательства роста ────────────────────────────────
+  /** Дневной снимок компетенций с наблюдениями (upsert только при изменении). */
+  recordCompetencies(competencies) {
+    const date = localDate(this.now());
+    const get = this.db.prepare('SELECT p_known, observations FROM competency_history WHERE date = ? AND key = ?');
+    const put = this.db.prepare(
+      `INSERT INTO competency_history (date, key, p_known, observations) VALUES (?, ?, ?, ?)
+       ON CONFLICT(date, key) DO UPDATE SET p_known = excluded.p_known, observations = excluded.observations`
+    );
+    for (const [k, v] of Object.entries(competencies)) {
+      const obs = v.observations || 0;
+      const row = get.get(date, k);
+      if (row && Math.abs(row.p_known - v.p_known) < 1e-9 && row.observations === obs) continue;
+      try {
+        put.run(date, k, v.p_known, obs);
+      } catch {
+        // БД только на чтение - рост посчитается без снимка
+      }
+    }
+  }
+
+  /**
+   * Что ученик уже сделал сам: решённые тренажёры и задачи, рост p_known компетенций,
+   * вопросы собеса, где оценка выросла, ошибки из журнала, которые теперь вспоминает.
+   * Только факты из БД и progress/*.json - без оценок «молодец».
+   */
+  growth({ snap, limit = 20 } = {}) {
+    snap = snap || this.snapshot();
+    const trainerTitle = new Map(snap.trainers.list.map((t) => [t.id, t.title]));
+    const lcTitle = new Map(this.content.livecoding().map((t) => [Recall.lcTrainerId(t.id), t.title]));
+    const items = [];
+
+    // тренажёры и лайвкодинг: лучший результат и первая попытка
+    for (const r of this.db
+      .prepare(
+        `SELECT trainer_id, COUNT(*) AS n, MAX(score) AS best, MAX(ts) AS last_ts,
+          (SELECT score FROM trainer_attempts a2 WHERE a2.trainer_id = a1.trainer_id ORDER BY ts, id LIMIT 1) AS first
+         FROM trainer_attempts a1 GROUP BY trainer_id`
+      )
+      .all()) {
+      const best = normScore(r.best);
+      const first = normScore(r.first);
+      if (best == null || best < 0.7) continue;
+      const lc = r.trainer_id.startsWith('livecoding:');
+      const title = (lc ? lcTitle.get(r.trainer_id) : trainerTitle.get(r.trainer_id)) || r.trainer_id;
+      const pctBest = Math.round(best * 100);
+      const text =
+        r.n > 1 && first != null && first < best
+          ? `${lc ? 'Задача' : 'Тренажёр'} «${title}»: первая попытка ${Math.round(first * 100)} %, сейчас ${pctBest} % за ${r.n} попыток`
+          : `${lc ? 'Задача' : 'Тренажёр'} «${title}»: решил сам, ${pctBest} %`;
+      items.push({ kind: lc ? 'livecoding' : 'trainer', id: r.trainer_id, ts: r.last_ts, before: first, after: best, text });
+    }
+
+    // компетенции: самый ранний снимок против текущего значения
+    this.recordCompetencies(snap.competencies);
+    const keyTitles = (this.content.progress('competencies', {}) || {})._titles || {};
+    for (const r of this.db
+      .prepare(
+        `SELECT h.key, h.p_known AS first, h.date FROM competency_history h
+         JOIN (SELECT key, MIN(date) AS d FROM competency_history GROUP BY key) m ON m.key = h.key AND m.d = h.date`
+      )
+      .all()) {
+      const cur = snap.competencies[r.key];
+      if (!cur) continue;
+      const delta = cur.p_known - r.first;
+      if (delta < 0.05) continue;
+      const nodeTitles = snap.graph.nodes.filter((n) => (n.competencies || []).includes(r.key)).map((n) => n.title).slice(0, 2);
+      const title = cur.title || keyTitles[r.key] || (nodeTitles.length ? `${nodeTitles.join(', ')} (${r.key})` : r.key);
+      items.push({
+        kind: 'competency',
+        id: r.key,
+        ts: null,
+        since: r.date,
+        before: r.first,
+        after: cur.p_known,
+        text: `${title}: было ${Math.round(r.first * 100)} %, сейчас ${Math.round(cur.p_known * 100)} % (с ${ruDate(r.date)})`,
+      });
+    }
+
+    // собес: первая оценка против последней
+    const qTitle = new Map(this.content.interviewBank().list.map((q) => [q.id, q.question]));
+    for (const r of this.db
+      .prepare(
+        `SELECT question_id, COUNT(*) AS n, MAX(ts) AS last_ts,
+          (SELECT grade FROM interview_attempts i2 WHERE i2.question_id = i1.question_id ORDER BY ts, id LIMIT 1) AS first,
+          (SELECT grade FROM interview_attempts i3 WHERE i3.question_id = i1.question_id ORDER BY ts DESC, id DESC LIMIT 1) AS last
+         FROM interview_attempts i1 GROUP BY question_id`
+      )
+      .all()) {
+      if (!(r.last >= 3)) continue;
+      const q = qTitle.get(r.question_id) || r.question_id;
+      const text = r.n > 1 && r.first < r.last ? `Собес «${q}»: оценка ${r.first} -> ${r.last} из 4` : `Собес «${q}»: ответ на ${r.last} из 4`;
+      items.push({ kind: 'interview', id: r.question_id, ts: r.last_ts, before: r.n > 1 ? r.first : null, after: r.last, text });
+    }
+
+    // ошибки из журнала: карточки mistake, которые теперь вспоминаются
+    const mistakeCards = snap.cards.list.filter((c) => (c.tags || []).includes('mistake'));
+    let fixed = 0;
+    for (const c of mistakeCards) {
+      const st = snap.cardStates.get(c.id);
+      if (st && st.state === fsrs.STATE.review && st.reps >= 2 && fsrs.cardRetrievability(st, snap.now) >= 0.8) fixed += 1;
+    }
+    if (fixed) items.push({ kind: 'mistakes', id: 'mistakes', ts: null, before: null, after: fixed, text: `${fixed} из ${mistakeCards.length} старых ошибок теперь вспоминаешь без подсказки` });
+
+    const counts = this.nodeStatusCounts(snap);
+    const reviews = this.db.prepare('SELECT COUNT(*) AS n, SUM(rating > 1) AS ok FROM review_log').get();
+    const kindOrder = { trainer: 0, livecoding: 0, competency: 1, interview: 2, mistakes: 3 };
+    items.sort((a, b) => (kindOrder[a.kind] - kindOrder[b.kind]) || String(b.ts || '').localeCompare(String(a.ts || '')));
+    return {
+      items: items.slice(0, limit),
+      total: items.length,
+      summary: {
+        nodes_mastered: counts.mastered,
+        nodes_learning: counts.learning,
+        nodes_total: counts.total,
+        reviews: reviews.n,
+        recalled: reviews.ok || 0,
+        trainers_solved: items.filter((i) => i.kind === 'trainer').length,
+        livecoding_solved: items.filter((i) => i.kind === 'livecoding').length,
+      },
+    };
+  }
+
+  /** Запись рефлексии в progress/reflection_log.json (атомарно). */
+  reflectionAdd(obj) {
+    const text = obj && String(obj.text || obj.note || '').trim();
+    if (!text) throw new UserError('нужен text');
+    const file = path.join(this.dir, 'progress', 'reflection_log.json');
+    const cur = readJsonSafe(file, { entries: [] }).value;
+    const log = cur && typeof cur === 'object' && !Array.isArray(cur) ? cur : { entries: Array.isArray(cur) ? cur : [] };
+    if (!Array.isArray(log.entries)) log.entries = [];
+    const entry = { date: localDate(this.now()), ts: this.now().toISOString(), text, ...(obj.mood ? { mood: obj.mood } : {}), source: obj.source || 'web' };
+    log.entries.push(entry);
+    writeJsonAtomic(file, log);
+    return entry;
+  }
+
+  // ── засев журнала ошибок ────────────────────────────────
+  /**
+   * Ошибки ученика -> карточки FSRS (learning/cards/mistakes.json) + progress/mistakes_log.json.
+   * Вход: массив или {mistakes:[...]}; элемент - {mistake|front, fix|back, node?, topic?, priority?: high|medium|periodic, id?, type?, choices?, answer?}.
+   * Повторный засев той же ошибки (тот же id или текст) обновляет карточку, а не дублирует.
+   */
+  seedMistakes(input) {
+    const arr = Array.isArray(input) ? input : input && Array.isArray(input.mistakes) ? input.mistakes : input ? [input] : [];
+    if (!arr.length) throw new UserError('seed-mistakes: нужен массив [{"mistake":"...","fix":"...","node":"...","priority":"high"}]');
+    const file = path.join(this.dir, 'learning', 'cards', 'mistakes.json');
+    const existing = readJsonSafe(file, []).value;
+    const cards = Array.isArray(existing) ? existing : [];
+    const byId = new Map(cards.map((c, i) => [c.id, i]));
+    const byFront = new Map(cards.map((c, i) => [c.front, i]));
+    const others = this.content.cards().byId;
+    const graphIds = new Set(this.content.graph().graph.nodes.map((n) => n.id));
+    const added = [];
+    const updated = [];
+    const errors = [];
+    const warnings = [];
+    const logEntries = [];
+    const ts = this.now().toISOString();
+    for (const m of arr) {
+      if (!m || typeof m !== 'object') {
+        errors.push({ error: 'элемент - объект' });
+        continue;
+      }
+      const front = String(m.front || m.mistake || m.question || '').trim();
+      const back = String(m.back || m.fix || m.answer_text || m.correct || '').trim();
+      if (!front) {
+        errors.push({ id: m.id, error: 'нужен mistake (или front)' });
+        continue;
+      }
+      const type = m.type || 'qa';
+      if (type === 'qa' && !back) {
+        errors.push({ id: m.id, error: 'нужен fix (или back): как правильно' });
+        continue;
+      }
+      const priority = ['high', 'medium', 'periodic'].includes(m.priority) ? m.priority : 'medium';
+      let id = m.id ? String(m.id) : null;
+      if (!id && byFront.has(front)) id = cards[byFront.get(front)].id;
+      if (!id) {
+        let n = cards.length + added.length + 1;
+        do id = `mist-${String(n++).padStart(3, '0')}`;
+        while (byId.has(id) || others.has(id));
+      }
+      const owner = others.get(id);
+      if (owner && owner._file !== 'mistakes.json') {
+        errors.push({ id, error: `id уже занят в ${owner._file}` });
+        continue;
+      }
+      const card = { id, node: m.node || null, type, front, ...(back ? { back } : {}), tags: ['mistake', priority, ...(m.topic ? [String(m.topic)] : [])] };
+      if (type === 'choice') Object.assign(card, { choices: m.choices, answer: m.answer, explain: m.explain || back || undefined });
+      if (!card.node) delete card.node;
+      const err = validateCard(card);
+      if (err) {
+        errors.push({ id, error: err });
+        continue;
+      }
+      if (card.node && graphIds.size && !graphIds.has(card.node)) warnings.push({ id, warning: `узла ${card.node} нет в графе` });
+      if (byId.has(id)) {
+        cards[byId.get(id)] = card;
+        updated.push(id);
+      } else {
+        byId.set(id, cards.length);
+        byFront.set(front, cards.length);
+        cards.push(card);
+        added.push(id);
+        logEntries.push({ ts, topic: m.topic || null, node: card.node || null, mistake: front, fix: back || null, priority, card_id: id, source: 'seed' });
+      }
+    }
+    if (added.length || updated.length) writeJsonAtomic(file, cards);
+    if (logEntries.length) {
+      const logFile = path.join(this.dir, 'progress', 'mistakes_log.json');
+      const cur = readJsonSafe(logFile, { entries: [] }).value;
+      const log = cur && typeof cur === 'object' && !Array.isArray(cur) ? cur : { entries: Array.isArray(cur) ? cur : [] };
+      if (!Array.isArray(log.entries)) log.entries = [];
+      const known = new Set(log.entries.map((e) => e && e.card_id).filter(Boolean));
+      for (const e of logEntries) if (!known.has(e.card_id)) log.entries.push(e);
+      writeJsonAtomic(logFile, log);
+    }
+    if (added.length || updated.length) this.event('mistakes.seed', { added, updated });
+    return { file: path.relative(this.dir, file), added, updated, errors, warnings };
+  }
+
   // ── события и прогресс ──────────────────────────────────
   event(kind, payload) {
     if (!kind) throw new UserError('нужен kind');
@@ -801,6 +1075,18 @@ class Recall {
 }
 
 // ── helpers ───────────────────────────────────────────────
+function plural(n, one, few, many) {
+  const a = Math.abs(n) % 100;
+  const b = a % 10;
+  const w = a > 10 && a < 20 ? many : b > 1 && b < 5 ? few : b === 1 ? one : many;
+  return `${n} ${w}`;
+}
+
+function ruDate(iso) {
+  const [y, m, d] = String(iso).slice(0, 10).split('-');
+  return y && d && m ? `${d}.${m}` : String(iso);
+}
+
 function pick(o, keys) {
   const out = {};
   for (const k of keys) if (o[k] !== undefined) out[k] = o[k];
@@ -886,6 +1172,10 @@ const HELP = {
     'interview grade <id> <1-4> [feedback] [--answer текст]': 'записать самооценку или оценку наставника',
     'event <kind> [json]': 'записать событие',
     'events [--kind k] [--limit N]': 'последние события',
+    'livecoding [id]': 'задачи livecoding/<id>/: README, команда тестов, статус; попытка - attempt add livecoding:<id> {"score":1}',
+    growth: 'доказательства роста: что решено самим, было - стало',
+    'seed-mistakes <json-file|json>': 'журнал ошибок -> карточки FSRS (learning/cards/mistakes.json) и progress/mistakes_log.json',
+    'reflect <json>': 'добавить запись рефлексии: {"text":"..."}',
     progress: 'компетенции, повторения, рефлексия, ошибки',
     health: 'что найдено в обучалке и ошибки разбора',
   },
@@ -977,6 +1267,14 @@ function dispatch(r, argv, cwd) {
       return r.event(need(sub, 'event <kind> [json]'), x ? parseJsonArg(x, cwd) : null);
     case 'events':
       return r.events({ kind: a.kind, limit: a.limit ?? 50 });
+    case 'livecoding':
+      return sub ? r.livecodingShow(sub) : r.livecodingList();
+    case 'growth':
+      return r.growth({ limit: a.limit ?? 20 });
+    case 'seed-mistakes':
+      return r.seedMistakes(parseJsonArg(need(sub, 'seed-mistakes <json-file|json>'), cwd));
+    case 'reflect':
+      return r.reflectionAdd(parseJsonArg(need(sub, 'reflect <json>'), cwd));
     case 'progress':
       return r.progress();
     case 'health':
@@ -987,31 +1285,32 @@ function dispatch(r, argv, cwd) {
 }
 
 /**
- * CLI для агентов. Печатает JSON, возвращает код выхода.
+ * CLI для агентов: возвращает JSON-ответ (bin/recall.js печатает его сам).
+ * Ошибка - {error}, process.exitCode = 2 (ошибка ввода) или 1.
  * @param {string[]} argv
- * @param {{dir?: string, now?: () => Date, stdout?: {write(s:string):void}, cwd?: string}} [opts]
+ * @param {{dir?: string, now?: () => Date, cwd?: string, print?: boolean, stdout?: {write(s:string):void}}} [opts]
  */
 function cli(argv, opts = {}) {
-  const out = opts.stdout || process.stdout;
   const dir = opts.dir || process.cwd();
   let r;
+  let result;
   try {
     r = new Recall(dir, { now: opts.now });
-    const result = dispatch(r, argv, opts.cwd || process.cwd());
-    out.write(JSON.stringify(result, null, 2) + '\n');
-    return 0;
+    result = dispatch(r, argv, opts.cwd || process.cwd());
   } catch (e) {
     const user = e instanceof UserError || e instanceof SyntaxError || e.code === 'ENOENT';
-    out.write(JSON.stringify({ error: e.message, ...(user ? {} : { stack: String(e.stack).split('\n').slice(0, 4) }) }, null, 2) + '\n');
-    return user ? 2 : 1;
+    result = { error: e.message, ...(user ? {} : { stack: String(e.stack).split('\n').slice(0, 4) }) };
+    process.exitCode = user ? 2 : 1;
   } finally {
     if (r) r.close();
   }
+  if (opts.print) (opts.stdout || process.stdout).write(JSON.stringify(result, null, 2) + '\n');
+  return result;
 }
 
 module.exports = { Recall, cli, dispatch, parseArgs, UserError, STAGES, STAGE_TITLES, STATUS_TITLES, validateCard, HELP };
 
 if (require.main === module) {
   const a = parseArgs(process.argv.slice(2));
-  process.exitCode = cli(process.argv.slice(2).filter((x, i, arr) => !(x === '--dir' || arr[i - 1] === '--dir')), { dir: a.dir || process.cwd() });
+  cli(process.argv.slice(2).filter((x, i, arr) => !(x === '--dir' || arr[i - 1] === '--dir')), { dir: a.dir || process.cwd(), print: true });
 }

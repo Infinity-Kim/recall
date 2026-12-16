@@ -15,9 +15,9 @@
 | `lib/fsrs.js` | FSRS-5: `review(card, rating, now)`, `retrievability`, `preview` |
 | `lib/mastery.js` | освоение узла и статусы locked/available/learning/mastered |
 | `lib/content.js` | чтение `learning/*`, `trainers/*`, `progress/*.json` с кэшем по mtime |
-| `lib/state.js` | класс `Recall` (общий для CLI и API) и `cli()` |
+| `lib/state.js` | класс `Recall` (общий для CLI и API) и `cli()`: возвращает JSON, печатает `bin/recall.js` |
 | `term.js` | терминальный тренажёр на readline |
-| `public/app.js` | оболочка UI, реестр модулей `window.RecallApp` |
+| `public/app.js` | оболочка UI, реестр модулей `window.RecallApp`, вкладки Сегодня, Карточки, Собес, Оффер, Прогресс |
 
 ## Модули UI
 Модуль - `public/modules/<id>/index.js` (ES-модуль). Оболочка грузит все модули из `GET /api/meta` -> `modules`.
@@ -37,3 +37,16 @@ window.RecallApp.register({
 
 ## Маршруты плагинов
 `lib/schema-*.js` может экспортировать `routes = {'POST /api/schema/check': (ctx) => result}`; `ctx = {params, query, body, recall, dir}`. Сервер подключит их при старте.
+
+## Команды state (JSON)
+`today`, `due`, `review <id> <1-4>`, `cards [add]`, `graph`, `node <id>`, `trainers`, `trainer <id>`, `attempts`, `attempt add <trainer_id> <json>`, `tracker list|add|move|update|remove`, `interview next|list|show|grade`, `event`, `events`, `livecoding [id]`, `growth`, `seed-mistakes <json>`, `reflect <json>`, `progress`, `health`. Полный список - `state help`.
+
+- `seed-mistakes` - ошибки ученика в карточки FSRS: `[{"mistake":"...","fix":"...","node":"net.http","priority":"high|medium|periodic","topic":"..."}]` -> `learning/cards/mistakes.json` (теги `mistake`, приоритет) и `progress/mistakes_log.json`. Повторный засев обновляет, а не дублирует. Карточки `high` идут первыми среди новых.
+- `growth` - доказательства роста: тренажёры и задачи, решённые самим (первая попытка -> лучшая), рост p_known компетенций от первого дневного снимка (`competency_history`), рост оценки на вопросах собеса, старые ошибки, которые теперь вспоминаются.
+- Лайвкодинг: `livecoding/<id>/README.md` (+ `meta.json` с `nodes`, `day`), попытка - `attempt add livecoding:<id> {"score":1}`.
+
+## Освоение узла
+`mastery = 0.4 * карточки + 0.3 * компетенции + 0.3 * тренажёры` по доступным сигналам. Карточка = `R * min(1, S / 10 дней)`: один удачный повтор сегодня ещё не делает узел освоенным. `mastered >= 0.8`, пререквизит открывает узел с `0.6`.
+
+## Тесты
+`node --test "core/app/test/**/*.test.js"` - fsrs, mastery, state, API (с SSE), терминал.

@@ -2,7 +2,9 @@
 /**
  * Освоение узла графа и статусы.
  * mastery = взвешенное среднее доступных сигналов:
- *   cards   (0.4) - средняя retrievability карточек узла (новая карточка = 0);
+ *   cards   (0.4) - средняя retrievability карточек узла с поправкой на зрелость:
+ *                   R * min(1, stability / MATURE_DAYS); новая карточка = 0. Без поправки карточка,
+ *                   повторённая 1 раз сегодня, давала бы R = 1 и «освоенный» узел;
  *   comp    (0.3) - средний p_known компетенций узла из progress/competencies.json;
  *   trainer (0.3) - лучший score тренажёров узла (0..1).
  * Сигналы, которых у узла нет, не учитываются, веса перенормируются.
@@ -18,6 +20,7 @@ const fsrs = require('./fsrs');
 const WEIGHTS = Object.freeze({ cards: 0.4, comp: 0.3, trainer: 0.3 });
 const MASTERED = 0.8;
 const UNLOCK = 0.6;
+const MATURE_DAYS = 10;
 
 function normScore(x) {
   if (x == null || Number.isNaN(Number(x))) return null;
@@ -63,7 +66,7 @@ function computeMastery({ graph, cards = [], cardStates = new Map(), competencie
       const st = cardStates.get(c.id);
       if (st && st.last_review) {
         reviewed += 1;
-        rSum += fsrs.cardRetrievability(st, now);
+        rSum += fsrs.cardRetrievability(st, now) * Math.min(1, (st.stability || 0) / MATURE_DAYS);
         if (st.due && Date.parse(st.due) <= now.getTime()) dueNow += 1;
       }
     }
@@ -128,4 +131,4 @@ function computeMastery({ graph, cards = [], cardStates = new Map(), competencie
   return base;
 }
 
-module.exports = { computeMastery, WEIGHTS, MASTERED, UNLOCK, normScore };
+module.exports = { computeMastery, WEIGHTS, MASTERED, UNLOCK, MATURE_DAYS, normScore };
