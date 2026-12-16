@@ -1,6 +1,6 @@
 // Вкладка «Тренажёры»: список, редактор схем (schema) и тренажёры estimate, scenario, order.
 import { h, clear, pct, pl, empty } from '/lib/ui.js';
-import { useCss } from './svg.js';
+import { useCss, fill } from './svg.js';
 import { lib, catalog, TYPES } from './lib.js';
 import { mountSchemaEditor } from './editor.js';
 import { mountEstimate, mountScenario, mountOrder } from './quiz.js';
@@ -12,7 +12,7 @@ const ORDER = ['schema', 'estimate', 'scenario', 'order'];
 function mount(el, api) {
   const st = { view: 'list', id: null, filter: 'all', child: null, list: null };
   const root = h('div', { class: 'tr' });
-  clear(el).append(root);
+  fill(el, root);
 
   async function showList() {
     st.view = 'list';
@@ -22,7 +22,7 @@ function mount(el, api) {
     try {
       data = await api.get('/api/trainers');
     } catch (e) {
-      clear(root).append(h('div', { class: 'notice' }, `Список тренажёров не загрузился: ${e.message}`));
+      fill(root, h('div', { class: 'notice' }, `Список тренажёров не загрузился: ${e.message}`));
       return;
     }
     if (st.view !== 'list') return;
@@ -33,7 +33,7 @@ function mount(el, api) {
   function renderList(data) {
     const list = st.list;
     if (!list.length) {
-      clear(root).append(empty('Тренажёров пока нет', 'Они лежат в папке trainers/ обучалки: schema, estimate, scenario, order.'));
+      fill(root, empty('Тренажёров пока нет', 'Они лежат в папке trainers/ обучалки: schema, estimate, scenario, order.'));
       return;
     }
     const types = ORDER.filter((t) => list.some((x) => x.type === t));
@@ -53,7 +53,7 @@ function mount(el, api) {
           h('span', { class: 'faint small num' }, x.attempts ? pl(x.attempts, 'попытка', 'попытки', 'попыток') : 'не решал'),
           scoreBadge(x.best)))));
     });
-    clear(root).append(
+    fill(root, 
       h('div', { class: 'spread tr-head' },
         h('div', { class: 'stack-sm' }, h('h1', null, 'Тренажёры'), h('span', { class: 'muted small' }, `Решено на 80 % и выше: ${solved} из ${list.length}`)),
         tabs),
@@ -65,17 +65,18 @@ function mount(el, api) {
     st.view = 'trainer';
     st.id = id;
     dispose();
-    clear(root).append(h('p', { class: 'faint' }, 'Загружаю тренажёр…'));
+    fill(root, h('p', { class: 'faint' }, 'Загружаю тренажёр…'));
     let t;
     try {
       t = await api.get(`/api/trainers/${encodeURIComponent(id)}`);
     } catch (e) {
-      clear(root).append(back(), h('div', { class: 'notice' }, `Тренажёр ${id} не загрузился: ${e.message}`));
+      fill(root, back(), h('div', { class: 'notice' }, `Тренажёр ${id} не загрузился: ${e.message}`));
       return;
     }
     if (st.id !== id) return;
     const host = h('div', { class: 'tr-host' });
-    clear(root).append(header(t), host);
+    st.head = header(t);
+    fill(root, st.head, host);
     const ctx = { api, back: () => nav(null), saved: (r) => onSaved(t, r) };
     try {
       if (t.type === 'schema') {
@@ -96,6 +97,13 @@ function mount(el, api) {
 
   function onSaved(t, r) {
     api.toast && api.toast(`Попытка сохранена: ${pct(r.score)}`);
+    // Шапка показывает число попыток и лучшую: обновляем сразу, не дожидаясь перечитывания.
+    t.attempts = [...(t.attempts || []), { score: r.score }];
+    if (st.head && st.head.isConnected && st.id === t.id) {
+      const next = header(t);
+      st.head.replaceWith(next);
+      st.head = next;
+    }
   }
 
   // адрес вкладки: #/schema?trainer=<id>; оболочка при смене адреса монтирует модуль заново

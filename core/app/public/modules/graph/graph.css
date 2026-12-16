@@ -35,7 +35,7 @@
 .kg-canvas { position: relative; border: 1px solid var(--border); border-radius: var(--r); background: var(--surface); overflow: hidden; }
 .kg-svg { width: 100%; height: 100%; display: block; cursor: grab; user-select: none; touch-action: none; }
 .kg-svg.panning { cursor: grabbing; }
-.kg-hint { position: absolute; right: 10px; bottom: 6px; pointer-events: none; }
+.kg-hint { position: absolute; right: 8px; bottom: 6px; pointer-events: none; background: var(--surface); padding: 2px 8px; border-radius: 6px; opacity: 0.92; }
 .kg-side { overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 16px; }
 
 .kg-band { fill: transparent; }

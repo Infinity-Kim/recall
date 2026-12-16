@@ -29,7 +29,8 @@ const errors = [];
 
 (async () => {
   const { chromium } = loadPlaywright();
-  const browser = await chromium.launch();
+  // Свежий playwright из npx может ждать браузер, которого нет в кэше: тогда берём установленный Chrome.
+  const browser = await chromium.launch().catch(() => chromium.launch({ channel: 'chrome' }));
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
@@ -65,7 +66,16 @@ const errors = [];
     await page.click('.kg-today');
     await shot('05-graph-today');
     await page.click('.kg-today');
-    await page.locator('.kn.st-locked').nth(40).dblclick();
+    // Узел за краем холста не кликнуть: берём закрытый узел, который виден целиком.
+    const pt = await page.evaluate(() => {
+      const box = document.querySelector('.kg-canvas svg, .kg-body svg').getBoundingClientRect();
+      const inside = [...document.querySelectorAll('.kn.st-locked')].map((n) => n.getBoundingClientRect())
+        .filter((r) => r.left > box.left + 20 && r.right < box.right - 20 && r.top > box.top + 20 && r.bottom < box.bottom - 20);
+      const r = inside[Math.floor(inside.length / 2)];
+      return r && { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    if (!pt) throw new Error('нет видимого закрытого узла');
+    await page.mouse.dblclick(pt.x, pt.y);
     await shot('06-graph-ego');
     await page.click('.kg-mode .btn:has-text("Путь к цели")');
     await page.waitForSelector('.kg-path');

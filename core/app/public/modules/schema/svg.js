@@ -171,3 +171,10 @@ export function useCss(href) {
   link.dataset.modCss = href;
   document.head.append(link);
 }
+
+/** Очищает el и кладёт детей; null, false и true пропускает (Element.append превратил бы null в текст «null»). */
+export function fill(el, ...kids) {
+  while (el.firstChild) el.firstChild.remove();
+  for (const k of kids.flat(Infinity)) if (k != null && k !== false && k !== true) el.append(k);
+  return el;
+}

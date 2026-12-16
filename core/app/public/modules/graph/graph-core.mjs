@@ -70,7 +70,7 @@ export function levels(idx, ids) {
  * внутри ячейки (секция, уровень) узлы стопкой, порядок - барицентр пререквизитов.
  */
 export function layout(idx, opts = {}) {
-  const o = { nodeW: 176, nodeH: 34, gapX: 56, gapY: 10, bandPadY: 14, bandGap: 10, padL: 150, padT: 10, ...opts };
+  const o = { nodeW: 176, nodeH: 34, gapX: 56, gapY: 10, bandPadY: 14, bandGap: 10, bandHead: 22, padL: 28, padT: 10, ...opts };
   const ids = opts.ids ? [...opts.ids].filter((id) => idx.byId.has(id)) : [...idx.byId.keys()];
   const idSet = new Set(ids);
   const lvl = levels(idx, ids);
@@ -101,10 +101,10 @@ export function layout(idx, opts = {}) {
       let rows = 0;
       for (let l = 0; l <= maxLvl; l++) rows = Math.max(rows, (cells.get(`${s.id}|${l}`) || []).length);
       if (!rows) continue;
-      const h = o.bandPadY * 2 + rows * o.nodeH + (rows - 1) * o.gapY;
+      const h = o.bandHead + o.bandPadY * 2 + rows * o.nodeH + (rows - 1) * o.gapY;
       for (let l = 0; l <= maxLvl; l++) {
         (cells.get(`${s.id}|${l}`) || []).forEach((id, r) => {
-          pos.set(id, { x: o.padL + l * (o.nodeW + o.gapX), y: y + o.bandPadY + r * (o.nodeH + o.gapY), level: l, section: s.id });
+          pos.set(id, { x: o.padL + l * (o.nodeW + o.gapX), y: y + o.bandHead + o.bandPadY + r * (o.nodeH + o.gapY), level: l, section: s.id });
         });
       }
       bands.push({ id: s.id, title: s.title || s.id, y, h, count: ids.filter((id) => secOf(idx.byId.get(id)) === s.id).length });

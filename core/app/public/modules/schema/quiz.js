@@ -1,6 +1,7 @@
 // Тренажёры estimate (оценка на салфетке), scenario (ситуация по шагам), order (порядок шагов).
 import { h, clear, md } from '/lib/ui.js';
 import { fmtNum } from './lib.js';
+import { fill } from './svg.js';
 
 const INPUT_TITLES = {
   dau: 'DAU, пользователей в день',
@@ -73,7 +74,7 @@ export function mountEstimate(el, trainer, ctx) {
       inputs[i].classList.toggle('ok', it.ok);
       inputs[i].classList.toggle('bad', !it.ok);
       inputs[i].disabled = true;
-      clear(rows[i]).append(
+      fill(rows[i], 
         h('div', { class: `qz-verdict ${it.ok ? 'ok' : 'bad'}` },
           it.ok ? 'Верно' : it.empty ? 'Нет ответа' : `Мимо: ${it.ratio != null ? `в ${fmtNum(it.ratio, 2)} раза от ответа` : ''}`,
           h('span', { class: 'faint' }, ` · ответ ≈ ${fmtNum(it.answer, 2)} ${it.unit}, допуск ±${Math.round(it.tolerance * 100)} %`)),
@@ -81,7 +82,7 @@ export function mountEstimate(el, trainer, ctx) {
     });
     btn.hidden = true;
     again.hidden = false;
-    clear(resultBox).append(scoreLine(res.score, `верно ${res.correct} из ${res.total}`), debriefPanel(trainer));
+    fill(resultBox, scoreLine(res.score, `верно ${res.correct} из ${res.total}`), debriefPanel(trainer));
     await save(ctx, trainer, res, { answers: inputs.map((x) => x.value) });
   }
   function reset() {
@@ -136,7 +137,7 @@ export function mountScenario(el, trainer, ctx) {
   }
   async function finish() {
     const res = G.gradeScenario(trainer, st.picks);
-    box.append(scoreLine(res.score, `верных решений ${res.correct} из ${res.total}`), debriefPanel(trainer),
+    fill(box, box.childNodes.length ? [...box.childNodes] : null, scoreLine(res.score, `верных решений ${res.correct} из ${res.total}`), debriefPanel(trainer),
       h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onclick: () => { st.i = 0; st.picks = []; render(); } }, 'Пройти ещё раз')));
     await save(ctx, trainer, res, { picks: st.picks });
   }
@@ -168,9 +169,9 @@ export function mountOrder(el, trainer, ctx) {
   let dragFrom = null;
   function render() {
     const res = st.res;
-    clear(list).append(...st.order.map((idx, pos) => {
+    fill(list, ...st.order.map((idx, pos) => {
       const ok = res ? idx === pos : null;
-      const li = h('li', { class: `qz-item ${ok === true ? 'ok' : ok === false ? 'bad' : ''}`, draggable: res ? 'false' : 'true', 'data-pos': pos },
+      const li = h('li', { class: `qz-item ${ok === true ? 'ok' : ok === false ? 'off' : ''}`, draggable: res ? 'false' : 'true', 'data-pos': pos },
         h('span', { class: 'qz-grip', 'aria-hidden': 'true' }, '⋮⋮'),
         h('span', { class: 'grow' }, items[idx]),
         res ? (ok ? h('span', { class: 'small qz-okmark' }, '✓') : h('span', { class: 'small faint' }, `место ${idx + 1}`)) : h('span', { class: 'qz-arrows' },
@@ -196,7 +197,7 @@ export function mountOrder(el, trainer, ctx) {
     st.res = G.gradeOrder(trainer, st.order);
     render();
     btn.hidden = true;
-    clear(resultBox).append(
+    fill(resultBox, 
       scoreLine(st.res.score, st.res.exact ? 'порядок верный' : `на своём месте ${st.res.in_place} из ${st.res.total}, в верном взаимном порядке ${st.res.lis}`),
       st.res.exact ? null : h('div', { class: 'panel' }, h('h3', null, 'Верный порядок'), h('ol', { class: 'qz-right' }, ...items.map((x) => h('li', null, x)))),
       trainer.explain ? h('div', { class: 'panel' }, h('h3', null, 'Почему так'), md(trainer.explain)) : null,

@@ -1,6 +1,6 @@
 // Вкладка «Граф»: граф знаний по секциям, статусы и освоение, фильтры, карточка узла, ego-вид и путь к цели.
 import { h, clear, statusBadge, STATUS, pct, pl } from '/lib/ui.js';
-import { s, marker, arc, hcurve, panZoom, useCss } from '/modules/schema/svg.js';
+import { s, marker, arc, hcurve, panZoom, useCss, fill } from '/modules/schema/svg.js';
 import * as G from './graph-core.mjs';
 
 useCss('/modules/graph/graph.css');
@@ -24,7 +24,7 @@ function mount(el, api) {
   };
 
   const root = h('div', { class: 'kg' });
-  clear(el).append(root);
+  fill(el, root);
 
   // ── каркас ──
   const search = h('input', { type: 'search', class: 'kg-search', placeholder: 'Найти узел', 'aria-label': 'Найти узел' });
@@ -35,7 +35,7 @@ function mount(el, api) {
   const zoomBar = h('div', { class: 'seg' },
     h('button', { class: 'btn btn-sm', type: 'button', title: 'Отдалить', onclick: () => st.pz.zoomBy(1 / 1.25) }, '−'),
     h('button', { class: 'btn btn-sm', type: 'button', title: 'Приблизить', onclick: () => st.pz.zoomBy(1.25) }, '+'),
-    h('button', { class: 'btn btn-sm', type: 'button', title: 'Вписать граф', onclick: () => fitAll() }, 'Вписать'));
+    h('button', { class: 'btn btn-sm', type: 'button', title: 'Вписать граф', onclick: () => fitAll(true) }, 'Вписать'));
   const chips = h('div', { class: 'kg-chips', role: 'group', 'aria-label': 'Секции' });
   const svg = s('svg', { class: 'kg-svg', role: 'img', 'aria-label': 'Граф знаний' });
   const vp = s('g', { class: 'kg-vp' });
@@ -120,20 +120,20 @@ function mount(el, api) {
   function renderControls() {
     const nodes = st.idx.nodes;
     const turns = [...new Set(nodes.map((n) => n.turn).filter((t) => t != null))].sort((a, b) => a - b);
-    clear(turnSeg).append(
+    fill(turnSeg, 
       ...[null, ...turns].map((t) => h('button', {
         class: 'btn btn-sm', type: 'button', 'aria-pressed': String(st.filter.turn === t),
         onclick: () => { st.filter.turn = t; renderControls(); applyFilter(); },
       }, t == null ? 'Все' : String(t))));
     const counts = Object.fromEntries(G.STATUSES.map((k) => [k, nodes.filter((n) => n.status === k).length]));
-    clear(legend).append(...G.STATUSES.map((k) => h('button', {
+    fill(legend, ...G.STATUSES.map((k) => h('button', {
       class: `kg-leg ${st.filter.statuses.has(k) ? 'on' : ''}`, type: 'button', 'aria-pressed': String(st.filter.statuses.has(k)),
       title: `Показать только: ${STATUS[k]}`,
       onclick: () => { st.filter.statuses.has(k) ? st.filter.statuses.delete(k) : st.filter.statuses.add(k); renderControls(); applyFilter(); },
     }, h('span', { class: `kg-sw sw-${k}` }), STATUS[k], h('span', { class: 'num faint' }, String(counts[k])))));
     const secCount = new Map();
     for (const n of nodes) secCount.set(n.section, (secCount.get(n.section) || 0) + 1);
-    clear(chips).append(
+    fill(chips, 
       h('button', { class: `chip ${st.filter.sections.size ? '' : 'on'}`, type: 'button', onclick: () => { st.filter.sections.clear(); renderControls(); applyFilter(); } }, 'Все секции'),
       ...st.idx.sections.filter((x) => secCount.get(x.id)).map((x) => h('button', {
         class: `chip ${st.filter.sections.has(x.id) ? 'on' : ''}`, type: 'button', 'aria-pressed': String(st.filter.sections.has(x.id)),
@@ -149,7 +149,7 @@ function mount(el, api) {
       class: 'btn btn-sm', type: 'button', 'aria-pressed': String(st.mode === id), disabled: !enabled, title,
       onclick: () => setMode(id),
     }, label);
-    clear(modeBar).append(h('div', { class: 'seg' },
+    fill(modeBar, h('div', { class: 'seg' },
       modeBtn('all', 'Весь граф', 'Все узлы', true),
       modeBtn('ego', 'Окрестность', st.sel ? 'Узел и его соседи' : 'Сначала выбери узел', !!st.sel),
       modeBtn('path', 'Путь к цели', st.sel || st.target ? 'Все пререквизиты цели по порядку' : 'Сначала выбери узел', !!(st.sel || st.target))),
@@ -261,7 +261,7 @@ function mount(el, api) {
       const y0 = t.y + b.y * t.k;
       const y1 = y0 + b.h * t.k;
       if (y1 < 0 || y0 > H) continue;
-      const y = Math.max(y0 + 16, Math.min(16, y1 - 6));
+      const y = Math.max(y0 + Math.max(13, 16 * t.k), Math.min(16, y1 - 6));
       const g = s('g', { class: 'kg-blabel', transform: `translate(8,${y})` });
       const txt = s('text', { x: 6, y: 0, text: `${b.title} · ${b.count}` });
       g.append(s('rect', { x: 0, y: -12, rx: 4, height: 17, width: 12 + (b.title.length + String(b.count).length + 3) * 6.4 }), txt);
@@ -314,13 +314,15 @@ function mount(el, api) {
       x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y);
       x1 = Math.max(x1, p.x + nodeW); y1 = Math.max(y1, p.y + nodeH);
     }
-    return Number.isFinite(x0) ? { x: x0 - 140, y: y0 - 20, w: x1 - x0 + 160, h: y1 - y0 + 40 } : null;
+    return Number.isFinite(x0) ? { x: x0 - 40, y: y0 - 30, w: x1 - x0 + 80, h: y1 - y0 + 40 } : null;
   }
 
-  function fitAll() {
+  function fitAll(whole) {
     if (!st.lay) return;
-    const big = st.lay.pos.size > 60;
-    st.pz.fit({ x: 0, y: 0, w: st.lay.width, h: st.lay.height }, { kMin: big ? 0.42 : 0.3, kMax: 1.1, align: big ? 'left' : 'center' });
+    // Большой граф целиком нечитаем: при открытии держим масштаб, где видны подписи, и показываем левый верх.
+    // «Вписать» показывает весь граф.
+    const big = !whole && st.lay.pos.size > 60;
+    st.pz.fit({ x: 0, y: 0, w: st.lay.width, h: st.lay.height }, { kMin: big ? 0.8 : 0.12, kMax: 1.1, align: big ? 'left' : 'center' });
   }
   function fitMatching() {
     const b = st.match && boxOf(st.match);
@@ -344,7 +346,7 @@ function mount(el, api) {
     if (!st.sel) return renderOverview();
     const id = st.sel;
     const gn = st.idx.byId.get(id);
-    clear(side).append(nodeHead(gn), h('p', { class: 'faint small' }, 'Загружаю…'));
+    fill(side, nodeHead(gn), h('p', { class: 'faint small' }, 'Загружаю…'));
     let full = st.nodeCache.get(id);
     if (!full) {
       try {
@@ -395,7 +397,7 @@ function mount(el, api) {
     const compRow = (label, v, note) => h('div', { class: 'kg-comp' }, h('span', { class: 'muted' }, label),
       v == null ? h('span', { class: 'faint small' }, note) : h('div', { class: 'kg-comp-v' }, h('div', { class: 'meter' }, h('i', { style: { width: `${Math.round(v * 100)}%` } })), h('span', { class: 'num small' }, pct(v))));
 
-    clear(side).append(
+    fill(side, 
       nodeHead(gn),
       n.summary ? h('p', { class: 'kg-summary' }, n.summary) : null,
       n.error ? h('p', { class: 'notice small' }, `Не загрузил детали узла: ${n.error}`) : null,
@@ -440,7 +442,7 @@ function mount(el, api) {
     const p = G.prereqPath(st.idx, st.target, statusOf);
     const tn = st.idx.byId.get(st.target);
     const next = p.next ? st.idx.byId.get(p.next) : null;
-    clear(side).append(
+    fill(side, 
       h('div', { class: 'spread' }, h('span', { class: 'faint small' }, 'Путь к цели'),
         h('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => setMode('all') }, 'Весь граф')),
       h('h2', null, tn.title),
@@ -454,7 +456,7 @@ function mount(el, api) {
     const todayNodes = nodes.filter((n) => st.today.has(n.id));
     const counts = Object.fromEntries(G.STATUSES.map((k) => [k, nodes.filter((n) => n.status === k).length]));
     const avg = nodes.length ? nodes.reduce((a, n) => a + (n.mastery || 0), 0) / nodes.length : 0;
-    clear(side).append(
+    fill(side, 
       h('h2', null, 'Карта знаний'),
       h('p', { class: 'muted small' }, `${pl(nodes.length, 'тема', 'темы', 'тем')} в ${pl(st.idx.sections.length, 'секции', 'секциях', 'секциях')}. Среднее освоение ${pct(avg)}.`),
       h('div', { class: 'kg-counts' }, ...G.STATUSES.map((k) => h('div', { class: 'kg-count' }, h('span', { class: `kg-sw sw-${k}` }), h('span', { class: 'num' }, String(counts[k])), h('span', { class: 'faint small' }, STATUS[k])))),
@@ -473,7 +475,7 @@ function mount(el, api) {
   load().then(() => {
     if (st.sel && st.lay && st.lay.pos.get(st.sel)) requestAnimationFrame(() => requestAnimationFrame(() => select(st.sel, { center: true })));
   }).catch((e) => {
-    clear(root).append(h('div', { class: 'notice' }, `Граф не загрузился: ${e.message}`));
+    fill(root, h('div', { class: 'notice' }, `Граф не загрузился: ${e.message}`));
   });
   let pending = null;
   const reload = () => {

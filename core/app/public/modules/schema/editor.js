@@ -1,7 +1,7 @@
 // Редактор схем: палитра, холст с drag и рёбрами, проверка правил, подсказки, симуляция нагрузки,
 // сдача попытки, разбор с референсом рядом, экспорт JSON для агента.
 import { h, clear, pct, md } from '/lib/ui.js';
-import { s, marker, panZoom, rectEdgePoint, download } from './svg.js';
+import { s, marker, panZoom, rectEdgePoint, download, fill } from './svg.js';
 import { fmtNum, short, ms } from './lib.js';
 
 const NW = 156;
@@ -157,6 +157,14 @@ export function mountSchemaEditor(el, trainer, ctx) {
       x = c.x - NW / 2 + k * 18;
       y = c.y - NH / 2 + k * 18;
     }
+    // Узел целиком в видимой части холста: брошенный у края не уезжает за рамку.
+    const r = svg.getBoundingClientRect();
+    if (r.width) {
+      const a = pz.toWorld(r.left + 8, r.top + 8);
+      const b = pz.toWorld(r.right - 8, r.bottom - 8);
+      x = Math.max(a.x, Math.min(x, b.x - NW));
+      y = Math.max(a.y, Math.min(y, b.y - NH - 20));
+    }
     const n = { id: newId(type), type, instances: 1, x: Math.round(x / 10) * 10, y: Math.round(y / 10) * 10 };
     st.schema.nodes.push(n);
     st.sel = { kind: 'node', id: n.id };
@@ -256,14 +264,14 @@ export function mountSchemaEditor(el, trainer, ctx) {
       const bottleneck = sim && sim.bottleneck === n.id && ns && ns.util > 0;
       const cls = ['se-node', sel ? 'sel' : '', focusN.has(n.id) ? 'bad' : '', ns ? `u-${utilClass(ns.util)}` : '', bottleneck ? 'neck' : '', p99path.includes(n.id) ? 'p99' : ''].join(' ');
       const g = s('g', { class: cls, transform: `translate(${n.x},${n.y})`, 'data-node': n.id, tabindex: 0 });
-      g.append(
+      fill(g, 
         s('rect', { class: 'se-box', width: NW, height: NH, rx: 8 }),
         s('text', { class: 'se-icon', x: 12, y: 31, text: c.icon || '' }),
         s('text', { class: 'se-title', x: 38, y: 22, text: fitText(n.label || c.title, 15) }),
         s('text', { class: 'se-sub', x: 38, y: 39, text: ns ? `${short(ns.rps)} rps · ${pct(Math.min(ns.util, 9.99))}` : `${n.instances > 1 ? `×${n.instances}` : '×1'} · ${c.rps ? `${short(c.rps * n.instances)} rps` : 'источник'}` }),
         n.instances > 1 ? s('g', { class: 'se-inst', transform: `translate(${NW - 14},-7)` }, s('rect', { x: -14, y: 0, width: 28, height: 16, rx: 8 }), s('text', { y: 12, 'text-anchor': 'middle', text: `×${n.instances}` })) : null,
         ns && ns.capacity !== null && Number.isFinite(ns.capacity) ? s('rect', { class: `se-ubar ${utilClass(ns.util)}`, x: 0, y: NH - 4, width: Math.max(2, Math.min(1, ns.util) * NW), height: 4, rx: 2 }) : null,
-        bottleneck ? s('g', { class: 'se-neck', transform: `translate(${NW / 2},${NH + 14})` }, s('rect', { x: -48, y: -10, width: 96, height: 18, rx: 9 }), s('text', { y: 3.5, 'text-anchor': 'middle', text: 'узкое место' })) : null,
+        bottleneck ? s('g', { class: `se-neck ${utilClass(ns.util)}`, transform: `translate(${NW / 2},${NH + 14})` }, s('rect', { x: -48, y: -10, width: 96, height: 18, rx: 9 }), s('text', { y: 3.5, 'text-anchor': 'middle', text: 'узкое место' })) : null,
         s('circle', { class: 'se-port', cx: NW, cy: NH / 2, r: 6, 'data-port': n.id }));
       bindNode(g, n);
       nodesG.append(g);
@@ -402,7 +410,7 @@ export function mountSchemaEditor(el, trainer, ctx) {
     const req = trainer.requirements || {};
     const p99ok = req.p99_ms == null || (sim.p99_read_ms != null && sim.p99_read_ms <= req.p99_ms);
     const neck = sim.bottleneck ? sim.nodes[sim.bottleneck] : null;
-    clear(simBadge).append(
+    fill(simBadge, 
       h('span', null, `Нагрузка x${String(st.load).replace('.', ',')}: ${short(sim.requirements.rps_read)} чт. + ${short(sim.requirements.rps_write)} зап./с`),
       h('span', { class: p99ok ? 'ok' : 'bad' }, `p99 чтения ${ms(sim.p99_read_ms)}${req.p99_ms ? ` / цель ${ms(req.p99_ms)}` : ''}`),
       neck ? h('span', { class: neck.util >= 1 ? 'bad' : '' }, `узкое место: ${neck.label} ${pct(neck.util)}`) : null);
@@ -410,7 +418,7 @@ export function mountSchemaEditor(el, trainer, ctx) {
 
   // ── правая панель ──
   function renderSide() {
-    clear(side).append(
+    fill(side, 
       briefBlock(),
       st.sel ? inspector() : null,
       st.result ? resultBlock() : h('p', { class: 'faint small se-pad' }, 'Собери схему и нажми «Проверить»: правила задачи покажут, что не так.'),
@@ -593,7 +601,7 @@ export function mountSchemaEditor(el, trainer, ctx) {
       box.append(miniSvg(schema));
       return box;
     };
-    clear(debrief).append(h('div', { class: 'panel stack' },
+    fill(debrief, h('div', { class: 'panel stack' },
       h('div', { class: 'spread' }, h('h2', null, 'Разбор'), h('span', { class: `badge num ${res.score >= 80 ? 'good' : res.score >= 50 ? 'warn' : 'bad'}` }, `счёт ${res.score} %`)),
       res.violations.length ? h('div', null, h('h3', null, 'Что осталось'), h('ul', null, ...res.violations.map((v) => h('li', null, v.message, v.hint ? h('span', { class: 'muted' }, ` - ${v.hint}`) : null)))) : h('p', { class: 'se-good' }, 'Все правила выполнены.'),
       trainer.debrief ? h('div', null, h('h3', null, 'Разбор решения'), md(trainer.debrief)) : null,
