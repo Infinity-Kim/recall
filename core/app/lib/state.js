@@ -785,11 +785,17 @@ class Recall {
       .filter((r) => r.next_date && r.next_date <= today && !['offer', 'rejected'].includes(r.stage))
       .map((r) => ({ id: r.id, company: r.company, next_action: r.next_action, next_date: r.next_date, stage: r.stage }));
     const cur = this.content.curriculum().value || {};
-    const dailyTarget = Number(cur.funnel?.daily_applications) || DEFAULT_DAILY_APPLICATIONS;
+    const rawTarget = cur.funnel?.daily_applications;
+    const startDay = Number(cur.funnel?.start_day) || 1;
+    const dayNo = this.dayInfo().day || 1;
+    const dailyTarget = dayNo < startDay ? 0
+      : rawTarget === 0 || rawTarget === '0' ? 0
+      : Number(rawTarget) || DEFAULT_DAILY_APPLICATIONS;
     const active = rows.filter((r) => !['offer', 'rejected', 'found'].includes(r.stage)).length;
     let next_step;
     if (counts.offer > 0) next_step = 'Есть оффер: сравнить условия и ответить в срок';
     else if (overdue.length) next_step = `Закрыть просроченный шаг: ${overdue[0].company} - ${overdue[0].next_action || 'следующий шаг'}`;
+    else if (dailyTarget === 0 && !rows.length) next_step = startDay > 1 ? `Отклики с дня ${startDay}: сейчас резюме, профиль и подготовка` : 'Отклики не запланированы: резюме, профиль и подготовка';
     else if (appliedToday < dailyTarget) next_step = `Отправить ещё ${dailyTarget - appliedToday} откликов${counts.found ? ` (в «Найдено» ждут ${counts.found})` : ''}`;
     else if (counts.tech + counts.final > 0) next_step = 'Готовиться к тех-собесу: 2 вопроса из банка по темам вакансии';
     else next_step = 'Цель по откликам выполнена: найти 5 новых вакансий на завтра';
