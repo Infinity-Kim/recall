@@ -265,7 +265,7 @@ head('10. Проверки контента (doctor)');
       { id: 'c2', node: 'db.b', type: 'choice', front: 'q', choices: ['x', 'y'], answer: 1 },
       { id: 'c3', node: 'db.a', type: 'cloze', front: 'лаг {{c1::реплики}}', back: '' }]);
     w('trainers/fund-x.json', { id: 'fund-x', type: 'schema', title: 'X', nodes: ['db.a'], brief: 'b',
-      palette: ['client', 'service', 'cache'], rules: [{ id: 'r1', kind: 'requires_component', params: { type: 'cache' }, message: 'm' }],
+      palette: ['client', 'service', 'cache'], rules: [{ id: 'r1', kind: 'requires_component', params: { type: 'cache' }, message: 'm' }, { id: 'r2', kind: 'latency', max_ms: 200, path: 'read', from_turn: 2, message: 'p99' }],
       reference: { nodes: [{ id: 'n1', type: 'client' }, { id: 'n2', type: 'service' }], edges: [{ from: 'n1', to: 'n2', protocol: 'http' }] } });
     w('trainers/fund-y.json', { id: 'fund-y', type: 'estimate', title: 'Y', nodes: ['db.b'], questions: [{ ask: 'rps', answer: 100, tolerance: 0.5 }] });
     w('learning/interview-bank.json', [{ id: 'q1', question: 'Что такое индекс?', node: 'db.a', level: 'middle', tracks: ['go'] }]);
@@ -277,9 +277,11 @@ head('10. Проверки контента (doctor)');
     graph.nodes.push({ id: 'db.c', title: 'C', section: 'nope', turn: 5 });
     w('learning/graph.json', graph);
     w('learning/cards/fund-bad.json', [{ id: 'c1', node: 'db.q', type: 'choice', front: 'q', choices: ['x'], answer: 3 }]);
+    w('trainers/fund-lat.json', { id: 'fund-lat', type: 'schema', title: 'L', nodes: ['db.a'], brief: 'b', palette: ['client'],
+      rules: [{ id: 'l1', kind: 'latency', max_ms: -1, path: 'up', from_turn: 7, message: 'm' }], reference: { nodes: [], edges: [] } });
     w('trainers/fund-z.json', { id: 'fund-z', type: 'scenario', title: 'Z', nodes: ['db.a'], steps: [{ situation: 's', options: [{ text: 'a' }, { text: 'b' }] }] });
     r = lib.checkContent(fx);
-    const expectErr = [/цикл по requires/, /узла db\.z нет/, /секции nope нет/, /turn должен быть/, /c1: id повторяется/, /узла db\.q нет/, /нет верного варианта/, /choice без choices/];
+    const expectErr = [/цикл по requires/, /узла db\.z нет/, /секции nope нет/, /turn должен быть/, /c1: id повторяется/, /узла db\.q нет/, /нет верного варианта/, /choice без choices/, /l1: max_ms/, /l1: path/, /l1: from_turn/];
     for (const re of expectErr) {
       if (r.errors.some(e => re.test(e))) pass(`ловит: ${re.source.replace(/\\/g, '')}`);
       else fail(`не ловит ${re}: ${r.errors.join('; ')}`);

@@ -365,7 +365,7 @@ const COMPONENT_TYPES = new Set(['client', 'cdn', 'dns', 'lb', 'api_gateway', 's
 const PROTOCOLS = new Set(['http', 'grpc', 'websocket', 'sql', 'amqp', 'kafka', 'redis', 's3', 'mcp']);
 const EDGE_TYPES = new Set(['requires', 'related', 'part_of']);
 const RULE_KINDS = new Set(['requires_component', 'no_spof', 'path', 'forbid_edge', 'edge_protocol',
-  'capacity', 'writes_to_primary', 'read_from_cache_first']);
+  'capacity', 'writes_to_primary', 'read_from_cache_first', 'latency']);
 const TRAINER_TYPES = new Set(['schema', 'estimate', 'scenario', 'order']);
 const CARD_TYPES = new Set(['qa', 'choice', 'cloze']);
 const LEVELS = new Set(['junior', 'middle', 'senior']);
@@ -559,6 +559,13 @@ function checkContent(dir) {
             const pr = rule.params || {};
             for (const k of ['type', 'from_type', 'to_type', 'via_type']) if (pr[k] !== undefined && !COMPONENT_TYPES.has(pr[k])) errors.push(`${w}: правило ${rule.id}: ${k}=${pr[k]} нет в каталоге`);
             if (pr.protocol !== undefined && !PROTOCOLS.has(pr.protocol)) errors.push(`${w}: правило ${rule.id}: протокола ${pr.protocol} нет`);
+            if (rule.kind === 'latency') {
+              const f = (k) => (rule[k] !== undefined ? rule[k] : pr[k]);
+              const max = f('max_ms') !== undefined ? f('max_ms') : f('p99_ms');
+              if (max !== undefined && !(isNum(max) && max > 0)) errors.push(`${w}: правило ${rule.id}: max_ms - число > 0`);
+              if (f('path') !== undefined && !['read', 'write'].includes(f('path'))) errors.push(`${w}: правило ${rule.id}: path - read или write`);
+              if (f('from_turn') !== undefined && ![1, 2, 3].includes(f('from_turn'))) errors.push(`${w}: правило ${rule.id}: from_turn - 1, 2 или 3`);
+            }
           }
           const ref = t.reference;
           if (!ref || !isArr(ref.nodes) || !isArr(ref.edges)) errors.push(`${w}: reference - {nodes, edges}`);
