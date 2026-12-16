@@ -643,12 +643,17 @@ function mountInterview(el) {
   let data = null;
   let track = localStorage.getItem('recall.iv.track') || '';
   let selected = api.params().q || null;
+  const fromNode = api.params().node || null;
   let draft = '';
   let showPlan = false;
   let alive = true;
 
   const load = async () => {
     data = await api.get(`/api/interview${track ? `?track=${encodeURIComponent(track)}` : ''}`);
+    if (!selected && fromNode) {
+      const hit = data.questions.find((q) => q.node === fromNode);
+      if (hit) selected = hit.id;
+    }
     if (!selected || !data.questions.some((q) => q.id === selected)) {
       const next = await api.get(`/api/interview/next${track ? `?track=${encodeURIComponent(track)}` : ''}`);
       selected = next.questions[0]?.id || null;
