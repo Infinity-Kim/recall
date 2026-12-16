@@ -33,6 +33,7 @@
 
   const EPS = 1e-9;
   const MAX_PATHS = 20000;
+  const MAX_PUSH = 50000; // бюджет вызовов push: полносвязные app-слои дают экспоненту путей
   const SQL_TYPES = new Set(['db_primary', 'db_replica', 'db_shard']);
 
   function catalogIndex(catalog) {
@@ -164,6 +165,8 @@
     const paths = [];
     const flags = { writesToReplica: [], uncachedReads: [], deadEnds: new Set(), queueNoConsumer: new Set(), cycleCut: false };
     let pathCount = 0;
+    let pushCount = 0;
+    let pushCut = false;
 
     const addEdge = (a, b, cls, amt) => {
       const k = `${a}>${b}`;
@@ -183,6 +186,8 @@
     };
 
     function push(id, cls, amount, path, ctx) {
+      if (pushCut) return 0;
+      if (++pushCount > MAX_PUSH) { pushCut = true; return 0; }
       if (amount < EPS) return;
       if (path.includes(id)) {
         flags.cycleCut = true;
@@ -312,7 +317,8 @@
       push(c.id, 'read', rpsRead / clients.length, [], { record: true, cached: false });
       push(c.id, 'write', rpsWrite / clients.length, [], { record: true, cached: false });
     }
-    if (pathCount > MAX_PATHS) warnings.push({ code: 'too_many_paths', message: 'слишком много путей, p99 посчитан частично' });
+    if (pushCut) warnings.push({ code: 'too_many_paths', message: `обход прерван после ${MAX_PUSH} шагов: путей слишком много, нагрузка и p99 посчитаны частично` });
+    else if (pathCount > MAX_PATHS) warnings.push({ code: 'too_many_paths', message: 'слишком много путей, p99 посчитан частично' });
     if (flags.cycleCut) warnings.push({ code: 'cycle', message: 'трафик пошёл по циклу - цикл разорван в симуляции' });
     for (const id of flags.deadEnds) warnings.push({ code: 'dead_end', message: `${g.byId.get(id).label}: трафику дальше некуда идти`, nodes: [id] });
     for (const id of flags.queueNoConsumer) warnings.push({ code: 'queue_no_consumer', message: `${g.byId.get(id).label}: у очереди нет потребителя - задачи копятся`, nodes: [id] });

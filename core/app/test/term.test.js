@@ -21,6 +21,25 @@ test('parseNumber и допуск', () => {
   assert.ok(!withinTolerance(1000, 580, 0.3));
 });
 
+test('term.js берёт parseNumber и допуск из schema-grade: одни правила с вебом', () => {
+  const G = require('../lib/schema-grade');
+  assert.equal(parseNumber, G.parseNumber);
+  assert.equal(withinTolerance, G.withinTolerance);
+  assert.equal(G.TOLERANCE, 0.25);
+  assert.equal(parseNumber('2 млрд'), 2e9);
+  assert.equal(parseNumber('2млрд'), 2e9);
+  assert.equal(parseNumber('10,000'), 10000);
+  assert.equal(parseNumber('1,000,000'), 1e6);
+  assert.equal(parseNumber('10,5'), 10.5);
+  assert.equal(parseNumber('1,2345'), 1.2345);
+  assert.equal(parseNumber('10,00'), 10);
+  assert.equal(parseNumber('мусор'), null);
+  // допуск по умолчанию 0.25 (без tolerance в вопросе)
+  assert.ok(withinTolerance(124, 100));
+  assert.ok(!withinTolerance(126, 100));
+  assert.ok(!withinTolerance(null, 100));
+});
+
 test('терминал: карточка, оценка нагрузки, сценарий, собес пишут в общую БД', async () => {
   const dir = tmpLearner();
   const input = new PassThrough();

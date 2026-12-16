@@ -6,6 +6,7 @@
  */
 const readline = require('node:readline');
 const { Recall, parseArgs } = require('./lib/state');
+const { parseNumber, withinTolerance } = require('./lib/schema-grade');
 
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const c = (code) => (s) => (tty ? `\x1b[${code}m${s}\x1b[0m` : String(s));
@@ -27,25 +28,6 @@ function dur(ms) {
 
 function clozeFront(front, reveal) {
   return front.replace(/\{\{c\d+::(.+?)(?:::(.+?))?\}\}/g, (_, ans, hint) => (reveal ? bold(cyan(ans)) : hint ? `[${hint}]` : '____'));
-}
-
-/** Разбор числа с суффиксами: 12k, 1.5m, 12 000, 12000rps. */
-function parseNumber(s) {
-  const m = /^\s*([-+]?[\d\s.,]+)\s*(k|к|тыс|m|м|млн|g|млрд)?/i.exec(String(s));
-  if (!m) return NaN;
-  let v = Number(m[1].replace(/\s/g, '').replace(',', '.'));
-  const suf = (m[2] || '').toLowerCase();
-  if (suf === 'k' || suf === 'к' || suf === 'тыс') v *= 1e3;
-  else if (suf === 'm' || suf === 'м' || suf === 'млн') v *= 1e6;
-  else if (suf === 'g' || suf === 'млрд') v *= 1e9;
-  return v;
-}
-
-/** Попадание в допуск: |x - a| <= tol * a. */
-function withinTolerance(x, answer, tolerance = 0.3) {
-  if (!Number.isFinite(x)) return false;
-  if (answer === 0) return Math.abs(x) <= tolerance;
-  return Math.abs(x - answer) <= Math.abs(answer) * tolerance;
 }
 
 async function cardsSession(r, rl, out) {
@@ -148,13 +130,13 @@ async function estimateRun(r, rl, out) {
     const a = await rl.question(`${q.ask}${q.unit ? ` (${q.unit})` : ''}: `);
     if (a.trim() === 'q') return;
     const x = parseNumber(a);
-    const hit = withinTolerance(x, q.answer, q.tolerance ?? 0.3);
+    const hit = withinTolerance(x, q.answer, q.tolerance);
     answers.push({ ask: q.ask, value: x, ok: hit });
     if (hit) ok += 1;
     out(hit ? green(`Попал: эталон ${q.answer} ${q.unit || ''}`) : red(`Мимо: эталон ${q.answer} ${q.unit || ''}`));
     if (q.explain) out(dim(q.explain));
   }
-  const score = t.questions?.length ? ok / t.questions.length : 0;
+  const score = t.questions?.length ? Math.round((100 * ok) / t.questions.length) : 0;
   r.attemptAdd(t.id, { score, submission: { answers }, source: 'term' });
   out(green(`Итог: ${ok} из ${t.questions?.length || 0}.`));
   if (t.debrief) out(dim(t.debrief));
@@ -189,7 +171,7 @@ async function scenarioRun(r, rl, out) {
       if (right) out(dim(`Лучше: ${right.text}${right.why ? ` - ${right.why}` : ''}`));
     }
   }
-  const score = t.steps?.length ? ok / t.steps.length : 0;
+  const score = t.steps?.length ? Math.round((100 * ok) / t.steps.length) : 0;
   r.attemptAdd(t.id, { score, submission: { picks }, source: 'term' });
   out(green(`Итог: ${ok} из ${t.steps?.length || 0}.`));
   if (t.debrief) out(dim(t.debrief));

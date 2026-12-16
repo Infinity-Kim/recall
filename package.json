@@ -8,7 +8,7 @@
   "scripts": {
     "recall": "node bin/recall.js",
     "validate": "node scripts/validate.js",
-    "test": "node scripts/validate.js"
+    "test": "node scripts/validate.js && node --test --test-concurrency=4 core/app/test/*.test.js"
   },
   "repository": {
     "type": "git",

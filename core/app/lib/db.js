@@ -115,17 +115,42 @@ const MIGRATIONS = [
 
 const SCHEMA_VERSION = MIGRATIONS.length;
 
+const userVersion = (db) => db.prepare('PRAGMA user_version').get().user_version;
+
+/**
+ * Миграции под BEGIN IMMEDIATE: версию перечитываем внутри транзакции, чтобы параллельный
+ * процесс, успевший мигрировать первым, не привёл к повторному ALTER TABLE.
+ */
 function migrate(db) {
-  const { user_version: v } = db.prepare('PRAGMA user_version').get();
-  for (let i = v; i < MIGRATIONS.length; i++) {
-    db.exec('BEGIN');
-    try {
+  if (userVersion(db) >= MIGRATIONS.length) return;
+  db.exec('BEGIN IMMEDIATE'); // вне try: при SQLITE_BUSY откатывать нечего
+  try {
+    for (let i = userVersion(db); i < MIGRATIONS.length; i++) {
       db.exec(MIGRATIONS[i]);
       db.exec(`PRAGMA user_version = ${i + 1}`);
-      db.exec('COMMIT');
+    }
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+
+const isBusy = (e) => !!e && (e.errcode === 5 || e.errcode === 6 || /database is (locked|busy)|SQLITE_BUSY/i.test(String(e.message)));
+
+/**
+ * Повтор при SQLITE_BUSY. busy_timeout покрывает не всё: смена journal_mode на новой БД,
+ * которую в ту же секунду открывают другие процессы, отдаёт BUSY сразу, без ожидания.
+ */
+function retryBusy(fn, ms = 5000) {
+  const until = Date.now() + ms;
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; ; i++) {
+    try {
+      return fn();
     } catch (e) {
-      db.exec('ROLLBACK');
-      throw e;
+      if (!isBusy(e) || Date.now() > until) throw e;
+      Atomics.wait(sleeper, 0, 0, Math.min(50, 5 * (i + 1)));
     }
   }
 }
@@ -136,10 +161,13 @@ function openDb(dir, { file } = {}) {
   const dbFile = file || path.join(dir, 'progress', 'recall.db');
   if (dbFile !== ':memory:') fs.mkdirSync(path.dirname(dbFile), { recursive: true });
   const db = new DatabaseSync(dbFile);
-  db.exec('PRAGMA journal_mode = WAL');
+  // busy_timeout до WAL: переключение журнала на новой БД ждёт чужую блокировку, а не падает SQLITE_BUSY
   db.exec('PRAGMA busy_timeout = 3000');
+  retryBusy(() => {
+    if (db.prepare('PRAGMA journal_mode').get().journal_mode !== 'wal') db.exec('PRAGMA journal_mode = WAL');
+  });
   db.exec('PRAGMA foreign_keys = ON');
-  migrate(db);
+  retryBusy(() => migrate(db));
   return db;
 }
 

@@ -201,6 +201,8 @@ try {
   fs.appendFileSync(path.join(built, 'CLAUDE.md'), '\n- новое правило домена\n');
   fs.mkdirSync(path.join(built, '.claude', 'skills', 'dom-x'), { recursive: true });
   fs.writeFileSync(path.join(built, '.claude', 'skills', 'dom-x', 'SKILL.md'), '---\nname: dom-x\ndescription: доменный скилл\n---\nтекст\n');
+  fs.mkdirSync(path.join(built, '.claude', 'skills', '_tmpl'), { recursive: true });
+  fs.writeFileSync(path.join(built, '.claude', 'skills', '_tmpl', 'SKILL.md'), '---\nname: _tmpl\ndescription: служебный шаблон\n---\nтекст\n');
   par = lib.checkCodexParity(built);
   if (par.problems.some(p => /AGENTS\.md устарел/.test(p)) && par.problems.some(p => /dom-x/.test(p))) pass('doctor ловит устаревший AGENTS.md и новый скилл без копии');
   else fail(`doctor не поймал рассинхрон: ${par.problems.join('; ')}`);
@@ -208,8 +210,10 @@ try {
   par = lib.checkCodexParity(built);
   if (par.problems.length === 0) pass('sync восстанавливает паритет');
   else fail(`после sync: ${par.problems.join('; ')}`);
+  if (!fs.existsSync(path.join(built, '.agents', 'skills', '_tmpl'))) pass('sync не зеркалит служебные скиллы _* в .agents/skills');
+  else fail('sync скопировал служебный скилл _tmpl в .agents/skills');
   const agentsMd = fs.readFileSync(path.join(built, 'AGENTS.md'), 'utf8');
-  if (agentsMd.includes('новое правило домена') && agentsMd.includes('recall-core — доменно-независимые')) pass('AGENTS.md = CLAUDE.md + CLAUDE.core.md');
+  if (agentsMd.includes('новое правило домена') && agentsMd.includes('доменно-независимые инструкции')) pass('AGENTS.md = CLAUDE.md + CLAUDE.core.md');
   else fail('AGENTS.md не содержит обе части');
   const toml = fs.readFileSync(path.join(built, '.codex', 'agents', 'work_reviewer.toml'), 'utf8');
   if (/^name = "work_reviewer"$/m.test(toml) && /^description = "/m.test(toml) && /^developer_instructions = '''/m.test(toml)) pass('work_reviewer.toml: name, description, developer_instructions');
@@ -281,6 +285,19 @@ head('10. Проверки контента (doctor)');
       else fail(`не ловит ${re}: ${r.errors.join('; ')}`);
     }
   } finally { fs.rmSync(fx, { recursive: true, force: true }); }
+}
+
+// ── 11. Веб-приложение: npm test и тексты ────────────────
+head('11. Веб-приложение core/app');
+{
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const t = (pkg.scripts && pkg.scripts.test) || '';
+  if (/scripts\/validate\.js/.test(t) && /node --test\b/.test(t) && /core\/app\/test\/\*\.test\.js/.test(t)) pass('npm test: validate.js и node --test core/app/test/*.test.js');
+  else fail(`npm test не запускает оба набора: ${t}`);
+  const dashed = walk(path.join(ROOT, 'core', 'app')).filter(f => !f.includes(`${path.sep}vendor${path.sep}`) && /\.(js|mjs|json|css|html|md)$/.test(f))
+    .filter(f => /[\u2014\u2013]/.test(fs.readFileSync(f, 'utf8')));
+  if (dashed.length === 0) pass('core/app: без длинных тире (только -)');
+  else fail(`длинные тире в core/app: ${dashed.map(rel).join(', ')}`);
 }
 
 // ── Итог ──────────────────────────────────────────────────

@@ -94,7 +94,7 @@ class Recall {
     const sectionOrder = new Map(graph.sections.map((s, i) => [s.id, s.order ?? i]));
     return {
       now, graph, graphSource: source, cards, trainers, competencies, cardStates, trainerBest, mastery, sectionOrder,
-      errors: [...gErr, ...cards.errors, ...trainers.errors],
+      errors: [...gErr, ...cards.errors, ...trainers.errors, ...(mastery.errors || [])],
     };
   }
 
@@ -349,7 +349,7 @@ class Recall {
     const newToday = this.db.prepare('SELECT COUNT(DISTINCT card_id) AS n FROM review_log WHERE state_before = 0 AND ts >= ?').get(dayStart).n;
     const newBudget = Math.max(0, NEW_CARDS_PER_DAY - newToday);
     const newAvail = newCards.slice(0, newBudget);
-    const queue = [...dueCards, ...newAvail].slice(0, Math.max(0, Number(limit) || 0));
+    const queue = [...dueCards, ...newAvail].slice(0, parseLimit(limit, 50));
     return {
       due_count: dueCards.length,
       new_count: newAvail.length,
@@ -371,9 +371,9 @@ class Recall {
     const g = Number(rating);
     if (![1, 2, 3, 4].includes(g)) throw new UserError('оценка 1..4: 1 не вспомнил, 2 трудно, 3 вспомнил, 4 легко');
     const now = this.now();
-    const prev = this.db.prepare('SELECT * FROM card_state WHERE card_id = ?').get(cardId) || null;
-    const { card, log } = fsrs.review(prev, g, now);
-    tx(this.db, () => {
+    const card = tx(this.db, () => {
+      const prev = this.db.prepare('SELECT * FROM card_state WHERE card_id = ?').get(cardId) || null;
+      const { card, log } = fsrs.review(prev, g, now);
       this.db
         .prepare(
           `INSERT INTO card_state (card_id, due, stability, difficulty, reps, lapses, state, last_review)
@@ -388,6 +388,7 @@ class Recall {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(cardId, now.toISOString(), g, log.state_before, log.elapsed_days, log.scheduled_days, log.retrievability, card.stability, card.difficulty, card.due);
+      return card;
     });
     return { card_id: cardId, rating: g, ...stateRow({ card_id: cardId, ...card }, now) };
   }
@@ -407,8 +408,8 @@ class Recall {
     const arr = Array.isArray(input) ? input : input && Array.isArray(input.cards) ? input.cards : [input];
     const { byId } = this.content.cards();
     const file = path.join(this.dir, 'learning', 'cards', 'custom.json');
-    const existing = readJsonSafe(file, []).value;
-    const custom = Array.isArray(existing) ? existing : [];
+    const store = this.readCardsFile(file);
+    const custom = store.cards;
     const idx = new Map(custom.map((c, i) => [c.id, i]));
     const graphIds = new Set(this.content.graph().graph.nodes.map((n) => n.id));
     const added = [];
@@ -438,9 +439,32 @@ class Recall {
         added.push(c.id);
       }
     }
-    if (added.length || updated.length) writeJsonAtomic(file, custom);
+    if (added.length || updated.length) writeJsonAtomic(file, store.wrap(custom));
     if (added.length || updated.length) this.event('cards.add', { added, updated });
     return { file: path.relative(this.dir, file), added, updated, errors, warnings };
+  }
+
+  /** JSON-файл обучалки для дозаписи: битый - UserError с именем файла, ничего не пишем. */
+  readJsonForWrite(file, fallback) {
+    const r = readJsonSafe(file, fallback);
+    if (r.error) throw new UserError(`${path.relative(this.dir, file)}: не разобрать JSON, файл не изменён (${r.error})`);
+    return r.value;
+  }
+
+  /** Файл карточек: массив или {cards:[...]}; wrap(cards) пишет в той же форме. */
+  readCardsFile(file) {
+    const v = this.readJsonForWrite(file, []);
+    if (Array.isArray(v)) return { cards: v, wrap: (cards) => cards };
+    if (v && typeof v === 'object' && Array.isArray(v.cards)) return { cards: v.cards, wrap: (cards) => ({ ...v, cards }) };
+    throw new UserError(`${path.relative(this.dir, file)}: ожидался массив карточек или {"cards":[...]}, файл не изменён`);
+  }
+
+  /** Журнал {entries:[...]} (или старый массив) для дозаписи. */
+  readLogFile(file) {
+    const cur = this.readJsonForWrite(file, { entries: [] });
+    const log = cur && typeof cur === 'object' && !Array.isArray(cur) ? cur : { entries: Array.isArray(cur) ? cur : [] };
+    if (!Array.isArray(log.entries)) log.entries = [];
+    return log;
   }
 
   // ── узлы и граф ─────────────────────────────────────────
@@ -510,23 +534,23 @@ class Recall {
 
   attempts({ trainer, limit = 100 } = {}) {
     const rows = trainer
-      ? this.db.prepare('SELECT * FROM trainer_attempts WHERE trainer_id = ? ORDER BY ts DESC, id DESC LIMIT ?').all(trainer, Number(limit))
-      : this.db.prepare('SELECT * FROM trainer_attempts ORDER BY ts DESC, id DESC LIMIT ?').all(Number(limit));
+      ? this.db.prepare('SELECT * FROM trainer_attempts WHERE trainer_id = ? ORDER BY ts DESC, id DESC LIMIT ?').all(trainer, parseLimit(limit, 100))
+      : this.db.prepare('SELECT * FROM trainer_attempts ORDER BY ts DESC, id DESC LIMIT ?').all(parseLimit(limit, 100));
     return { attempts: rows.map(attemptRow) };
   }
 
-  /** result: {score 0..1|0..100, submission?, ...прочее - в result}. */
+  /** result: {score 0..1|0..100, submission?, ...прочее - в result}. В БД score хранится в шкале 0..100, наружу - 0..1. */
   attemptAdd(trainerId, result) {
     if (!trainerId) throw new UserError('нужен trainer_id');
     if (!result || typeof result !== 'object') throw new UserError('result - JSON-объект: {"score":0.8, ...}');
     const known = this.content.trainers().list.some((t) => t.id === trainerId);
     const { submission, score, ...rest } = result;
-    const s = normScore(score);
+    const s = scorePercent(score);
     const ts = this.now().toISOString();
     const r = this.db
       .prepare('INSERT INTO trainer_attempts (trainer_id, ts, submission, result, score) VALUES (?, ?, ?, ?, ?)')
       .run(trainerId, ts, json(submission ?? null), json(Object.keys(rest).length ? rest : null), s);
-    return { id: Number(r.lastInsertRowid), trainer_id: trainerId, ts, score: s, known_trainer: known };
+    return { id: Number(r.lastInsertRowid), trainer_id: trainerId, ts, score: normScore(s), known_trainer: known };
   }
 
   // ── воронка ─────────────────────────────────────────────
@@ -559,6 +583,10 @@ class Recall {
   }
 
   trackerMove(id, stage) {
+    return tx(this.db, () => this._trackerMove(id, stage));
+  }
+
+  _trackerMove(id, stage) {
     if (!STAGES.includes(stage)) throw new UserError(`stage - одно из: ${STAGES.join(', ')}`);
     const row = this.db.prepare('SELECT * FROM tracker WHERE id = ?').get(Number(id));
     if (!row) throw new UserError(`нет записи ${id} в воронке`);
@@ -571,6 +599,10 @@ class Recall {
   }
 
   trackerUpdate(id, patch) {
+    return tx(this.db, () => this._trackerUpdate(id, patch));
+  }
+
+  _trackerUpdate(id, patch) {
     const row = this.db.prepare('SELECT * FROM tracker WHERE id = ?').get(Number(id));
     if (!row) throw new UserError(`нет записи ${id} в воронке`);
     const fields = ['company', 'role', 'source', 'salary_from', 'salary_to', 'notes', 'next_action', 'next_date', 'url'];
@@ -578,12 +610,19 @@ class Recall {
     const vals = [];
     for (const f of fields) {
       if (patch && Object.prototype.hasOwnProperty.call(patch, f)) {
+        if (f === 'company') {
+          const company = patch.company == null ? '' : String(patch.company).trim();
+          if (!company) throw new UserError('company не может быть пустым');
+          sets.push('company = ?');
+          vals.push(company);
+          continue;
+        }
         sets.push(`${f} = ?`);
         vals.push(f.startsWith('salary') ? numOrNull(patch[f]) : patch[f] === '' ? null : patch[f]);
       }
     }
     if (sets.length) this.db.prepare(`UPDATE tracker SET ${sets.join(', ')} WHERE id = ?`).run(...vals, row.id);
-    if (patch && patch.stage && patch.stage !== row.stage) return this.trackerMove(row.id, patch.stage);
+    if (patch && patch.stage && patch.stage !== row.stage) return this._trackerMove(row.id, patch.stage);
     return trackerRow(this.db.prepare('SELECT * FROM tracker WHERE id = ?').get(row.id));
   }
 
@@ -694,7 +733,7 @@ class Recall {
       return { q, p: f * 0.5 + need * 0.5 + boost };
     });
     scored.sort((a, b) => b.p - a.p);
-    return { questions: scored.slice(0, Math.max(1, Number(limit) || 1)).map((x) => ({ ...x.q, priority: Math.round(x.p * 1000) / 1000 })) };
+    return { questions: scored.slice(0, parseLimit(limit, 1)).map((x) => ({ ...x.q, priority: Math.round(x.p * 1000) / 1000 })) };
   }
 
   interviewShow(id) {
@@ -871,7 +910,7 @@ class Recall {
     const kindOrder = { trainer: 0, livecoding: 0, competency: 1, interview: 2, mistakes: 3 };
     items.sort((a, b) => (kindOrder[a.kind] - kindOrder[b.kind]) || String(b.ts || '').localeCompare(String(a.ts || '')));
     return {
-      items: items.slice(0, limit),
+      items: items.slice(0, parseLimit(limit, 20)),
       total: items.length,
       summary: {
         nodes_mastered: counts.mastered,
@@ -890,9 +929,7 @@ class Recall {
     const text = obj && String(obj.text || obj.note || '').trim();
     if (!text) throw new UserError('нужен text');
     const file = path.join(this.dir, 'progress', 'reflection_log.json');
-    const cur = readJsonSafe(file, { entries: [] }).value;
-    const log = cur && typeof cur === 'object' && !Array.isArray(cur) ? cur : { entries: Array.isArray(cur) ? cur : [] };
-    if (!Array.isArray(log.entries)) log.entries = [];
+    const log = this.readLogFile(file);
     const entry = { date: localDate(this.now()), ts: this.now().toISOString(), text, ...(obj.mood ? { mood: obj.mood } : {}), source: obj.source || 'web' };
     log.entries.push(entry);
     writeJsonAtomic(file, log);
@@ -909,8 +946,11 @@ class Recall {
     const arr = Array.isArray(input) ? input : input && Array.isArray(input.mistakes) ? input.mistakes : input ? [input] : [];
     if (!arr.length) throw new UserError('seed-mistakes: нужен массив [{"mistake":"...","fix":"...","node":"...","priority":"high"}]');
     const file = path.join(this.dir, 'learning', 'cards', 'mistakes.json');
-    const existing = readJsonSafe(file, []).value;
-    const cards = Array.isArray(existing) ? existing : [];
+    const logFile = path.join(this.dir, 'progress', 'mistakes_log.json');
+    // оба файла читаем до записи: битый любой - ошибка, ничего не пишем
+    const store = this.readCardsFile(file);
+    const log = this.readLogFile(logFile);
+    const cards = store.cards;
     const byId = new Map(cards.map((c, i) => [c.id, i]));
     const byFront = new Map(cards.map((c, i) => [c.front, i]));
     const others = this.content.cards().byId;
@@ -970,12 +1010,8 @@ class Recall {
         logEntries.push({ ts, topic: m.topic || null, node: card.node || null, mistake: front, fix: back || null, priority, card_id: id, source: 'seed' });
       }
     }
-    if (added.length || updated.length) writeJsonAtomic(file, cards);
+    if (added.length || updated.length) writeJsonAtomic(file, store.wrap(cards));
     if (logEntries.length) {
-      const logFile = path.join(this.dir, 'progress', 'mistakes_log.json');
-      const cur = readJsonSafe(logFile, { entries: [] }).value;
-      const log = cur && typeof cur === 'object' && !Array.isArray(cur) ? cur : { entries: Array.isArray(cur) ? cur : [] };
-      if (!Array.isArray(log.entries)) log.entries = [];
       const known = new Set(log.entries.map((e) => e && e.card_id).filter(Boolean));
       for (const e of logEntries) if (!known.has(e.card_id)) log.entries.push(e);
       writeJsonAtomic(logFile, log);
@@ -994,8 +1030,8 @@ class Recall {
 
   events({ kind, limit = 50 } = {}) {
     const rows = kind
-      ? this.db.prepare('SELECT * FROM events WHERE kind = ? ORDER BY id DESC LIMIT ?').all(kind, Number(limit))
-      : this.db.prepare('SELECT * FROM events ORDER BY id DESC LIMIT ?').all(Number(limit));
+      ? this.db.prepare('SELECT * FROM events WHERE kind = ? ORDER BY id DESC LIMIT ?').all(kind, parseLimit(limit, 50))
+      : this.db.prepare('SELECT * FROM events ORDER BY id DESC LIMIT ?').all(parseLimit(limit, 50));
     return { events: rows.map((r) => ({ ...r, payload: unjson(r.payload) })) };
   }
 
@@ -1046,7 +1082,7 @@ class Recall {
       sections,
       competencies,
       reviews: { days, total: totals.n, recall_rate_7d: wn ? Math.round((wok / wn) * 1000) / 1000 : null, cards_total: snap.cards.list.length, cards_seen: snap.cardStates.size },
-      trainers: { attempts: trainerTotals.n, avg_score: trainerTotals.avg },
+      trainers: { attempts: trainerTotals.n, avg_score: normScore(trainerTotals.avg) },
       interview: { attempts: interviewTotals.n, avg_grade: interviewTotals.avg },
       reflection: (Array.isArray(reflection.entries) ? reflection.entries : []).slice(-20).reverse(),
       mistakes: (Array.isArray(mistakes.entries) ? mistakes.entries : []).slice(-20).reverse(),
@@ -1124,7 +1160,20 @@ function stateRow(st, now) {
 }
 
 function attemptRow(r) {
-  return { ...r, submission: unjson(r.submission), result: unjson(r.result) };
+  return { ...r, score: normScore(r.score), submission: unjson(r.submission), result: unjson(r.result) };
+}
+
+/** Вход score 0..1 (доля) или 0..100 (проценты) -> 0..100 для записи в БД. */
+function scorePercent(x) {
+  if (x == null || x === '' || !Number.isFinite(Number(x))) return null;
+  const v = Number(x);
+  return Math.max(0, Math.min(100, v <= 1 ? v * 100 : v));
+}
+
+/** limit: целое > 0, иначе дефолт. */
+function parseLimit(v, def) {
+  const n = typeof v === 'string' && v.trim() === '' ? NaN : Number(v);
+  return Number.isInteger(n) && n > 0 ? n : def;
 }
 
 function trackerRow(r) {

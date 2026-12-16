@@ -13,11 +13,16 @@
     [/(тыс|k|к)$/i, 1e3],
   ];
 
-  /** «10 500», «1,5», «10k», «2 млн», «7.3e3» -> число; мусор -> null. */
+  const TOLERANCE = 0.25;
+
+  /**
+   * «10 500», «1,5», «10,000», «10k», «2 млн», «2 млрд», «7.3e3» -> число; мусор -> null.
+   * Запятая - разделитель тысяч, если за ней ровно 3 цифры («10,000», «1,000,000»), иначе десятичная.
+   */
   function parseNumber(input) {
     if (typeof input === 'number') return Number.isFinite(input) ? input : null;
     if (input == null) return null;
-    let s = String(input).trim().replace(/[\s  _']/g, '').replace(',', '.');
+    let s = String(input).trim().replace(/[\s  _']/g, '').replace(/,(?=\d{3}(?!\d))/g, '').replace(',', '.');
     if (!s) return null;
     let k = 1;
     for (const [re, m] of MULT) {
@@ -34,7 +39,7 @@
 
   /** Попадание в допуск: |v - a| <= tol * |a|; при a = 0 - |v| <= tol. */
   function withinTolerance(value, answer, tolerance) {
-    const tol = typeof tolerance === 'number' && tolerance >= 0 ? tolerance : 0.25;
+    const tol = typeof tolerance === 'number' && tolerance >= 0 ? tolerance : TOLERANCE;
     if (value == null || !Number.isFinite(value)) return false;
     if (answer === 0) return Math.abs(value) <= tol;
     return Math.abs(value - answer) <= tol * Math.abs(answer) + 1e-9;
@@ -51,7 +56,7 @@
         value,
         answer: q.answer,
         unit: q.unit || '',
-        tolerance: typeof q.tolerance === 'number' ? q.tolerance : 0.25,
+        tolerance: typeof q.tolerance === 'number' ? q.tolerance : TOLERANCE,
         ok,
         empty: value == null,
         ratio: ratio == null ? null : Math.round(ratio * 100) / 100,
@@ -162,7 +167,7 @@
     throw new Error(`grade: тип ${t} проверяет schema-validate`);
   }
 
-  const api = { parseNumber, withinTolerance, gradeEstimate, gradeScenario, gradeOrder, lisLength, shuffledOrder, grade };
+  const api = { TOLERANCE, parseNumber, withinTolerance, gradeEstimate, gradeScenario, gradeOrder, lisLength, shuffledOrder, grade };
   if (typeof module === 'object' && module && module.exports) module.exports = api;
   else root.RecallGrade = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

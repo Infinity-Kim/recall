@@ -44,7 +44,7 @@ function badRequest(message) {
 const routes = {
   'GET /api/schema/validator': () => ({ source: fs.readFileSync(VALIDATOR, 'utf8') }),
   'GET /api/schema/lib/:name': (ctx) => {
-    const file = LIBS[ctx.params.name];
+    const file = Object.hasOwn(LIBS, ctx.params.name) ? LIBS[ctx.params.name] : null;
     if (!file) throw notFound(`нет библиотеки ${ctx.params.name}: ${Object.keys(LIBS).join(', ')}`);
     return { name: ctx.params.name, source: fs.readFileSync(path.join(__dirname, file), 'utf8') };
   },

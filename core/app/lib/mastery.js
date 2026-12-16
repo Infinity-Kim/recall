@@ -6,11 +6,12 @@
  *                   R * min(1, stability / MATURE_DAYS); новая карточка = 0. Без поправки карточка,
  *                   повторённая 1 раз сегодня, давала бы R = 1 и «освоенный» узел;
  *   comp    (0.3) - средний p_known компетенций узла из progress/competencies.json;
- *   trainer (0.3) - лучший score тренажёров узла (0..1).
+ *   trainer (0.3) - лучший score тренажёров узла (в БД 0..100, здесь 0..1).
  * Сигналы, которых у узла нет, не учитываются, веса перенормируются.
  * Компетенция без наблюдений (observations = 0) - не сигнал: её p_known - стартовая оценка.
  * Статусы:
- *   locked    - есть пререквизит (ребро requires -> узел) с mastery < UNLOCK;
+ *   locked    - есть пререквизит (ребро requires -> узел) с mastery < UNLOCK; ребро requires,
+ *               замыкающее цикл (и петля), не учитывается - предупреждение в errors результата;
  *   mastered  - mastery >= MASTERED;
  *   learning  - есть активность (повторения, наблюдения компетенций, попытки) и mastery < MASTERED;
  *   available - иначе.
@@ -22,10 +23,10 @@ const MASTERED = 0.8;
 const UNLOCK = 0.6;
 const MATURE_DAYS = 10;
 
+/** score попытки из БД (шкала 0..100) -> 0..1. */
 function normScore(x) {
-  if (x == null || Number.isNaN(Number(x))) return null;
-  const v = Number(x);
-  return Math.max(0, Math.min(1, v > 1 ? v / 100 : v));
+  if (x == null || x === '' || Number.isNaN(Number(x))) return null;
+  return Math.max(0, Math.min(1, Number(x) / 100));
 }
 
 /**
@@ -37,7 +38,7 @@ function normScore(x) {
  * @param {Array} p.trainers - тренажёры ({id, nodes})
  * @param {Map<string,number>} p.trainerBest - trainer_id -> лучший score
  * @param {Date} [p.now]
- * @returns {Map<string, object>}
+ * @returns {Map<string, object>} - у Map есть поле errors: предупреждения (цикл в requires)
  */
 function computeMastery({ graph, cards = [], cardStates = new Map(), competencies = {}, trainers = [], trainerBest = new Map(), now = new Date() }) {
   const nodes = graph.nodes || [];
@@ -110,10 +111,33 @@ function computeMastery({ graph, cards = [], cardStates = new Map(), competencie
     });
   }
 
+  // prereqs: to -> [from]; ребро, по которому from уже достижим из to, замыкает цикл - пропускаем
+  const errors = [];
   const prereqs = new Map();
+  const after = new Map(); // from -> [to] по принятым рёбрам
+  const reaches = (a, b) => {
+    const seen = new Set([a]);
+    const stack = [a];
+    while (stack.length) {
+      const x = stack.pop();
+      if (x === b) return true;
+      for (const y of after.get(x) || []) if (!seen.has(y)) { seen.add(y); stack.push(y); }
+    }
+    return false;
+  };
   for (const e of graph.edges || []) {
     if ((e.type || 'requires') !== 'requires') continue;
     if (!ids.has(e.from) || !ids.has(e.to)) continue;
+    if (e.from === e.to) {
+      errors.push(`граф: петля requires на узле ${e.from} не учитывается в блокировке`);
+      continue;
+    }
+    if (reaches(e.to, e.from)) {
+      errors.push(`граф: ребро requires ${e.from} -> ${e.to} замыкает цикл и не учитывается в блокировке`);
+      continue;
+    }
+    if (!after.has(e.from)) after.set(e.from, []);
+    after.get(e.from).push(e.to);
     if (!prereqs.has(e.to)) prereqs.set(e.to, []);
     prereqs.get(e.to).push(e.from);
   }
@@ -128,6 +152,7 @@ function computeMastery({ graph, cards = [], cardStates = new Map(), competencie
     else if (m.active) m.status = 'learning';
     else m.status = 'available';
   }
+  base.errors = errors;
   return base;
 }
 

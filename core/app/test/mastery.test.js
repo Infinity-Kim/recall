@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { computeMastery, MASTERED } = require('../lib/mastery');
+const { computeMastery, MASTERED, normScore } = require('../lib/mastery');
 const fsrs = require('../lib/fsrs');
 
 const graph = {
@@ -54,10 +54,64 @@ test('карточки: свежие повторения дают высоку�
     cards: [{ id: 'k1', node: 'a' }, { id: 'k2', node: 'a' }],
     cardStates: new Map([['k1', card], ['k2', card]]),
     trainers: [{ id: 't', nodes: ['a'] }],
-    trainerBest: new Map([['t', 1]]),
+    trainerBest: new Map([['t', 100]]),
     now,
   });
   assert.ok(m.get('a').mastery >= MASTERED, String(m.get('a').mastery));
   assert.equal(m.get('a').cards.reviewed, 2);
   assert.equal(m.get('a').status, 'mastered');
+});
+
+test('score из БД в шкале 0..100: 1 - это 1 %, а не 100 %', () => {
+  const m = computeMastery({ graph, trainers: [{ id: 't', nodes: ['a'] }], trainerBest: new Map([['t', 1]]), now });
+  assert.equal(m.get('a').mastery, 0.01);
+  assert.equal(normScore(100), 1);
+  assert.equal(normScore(80), 0.8);
+  assert.equal(normScore(null), null);
+  assert.equal(normScore(250), 1);
+});
+
+test('цикл и петля по requires: замыкающее ребро не блокирует, предупреждение в errors', () => {
+  const g = {
+    nodes: [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }],
+    edges: [
+      { from: 'a', to: 'b', type: 'requires' },
+      { from: 'b', to: 'c', type: 'requires' },
+      { from: 'c', to: 'a', type: 'requires' },
+      { from: 'd', to: 'd' },
+    ],
+  };
+  const m = computeMastery({ graph: g, now });
+  assert.equal(m.get('a').status, 'available', 'ребро c -> a замыкает цикл и не учитывается');
+  assert.deepEqual(m.get('a').prereqs, []);
+  assert.equal(m.get('b').status, 'locked');
+  assert.equal(m.get('c').status, 'locked');
+  assert.equal(m.get('d').status, 'available', 'петля d -> d не блокирует');
+  assert.equal(m.errors.length, 2);
+  assert.ok(m.errors.some((e) => /c -> a/.test(e) && /цикл/.test(e)));
+  assert.ok(m.errors.some((e) => /петля/.test(e) && /\bd\b/.test(e)));
+  // без циклов - без предупреждений
+  assert.deepEqual(computeMastery({ graph, now }).errors, []);
+});
+
+test('цикл по requires в графе обучалки попадает в errors снимка', () => {
+  const { Recall } = require('../lib/state');
+  const { tmpLearner, rm } = require('./helpers');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const dir = tmpLearner();
+  const f = path.join(dir, 'learning/graph.json');
+  const g = JSON.parse(fs.readFileSync(f, 'utf8'));
+  const req = g.edges.find((e) => (e.type || 'requires') === 'requires');
+  g.edges.push({ from: req.to, to: req.from, type: 'requires' });
+  fs.writeFileSync(f, JSON.stringify(g));
+  const r = new Recall(dir);
+  try {
+    const gs = r.graphState();
+    assert.ok(gs.errors.some((e) => /замыкает цикл/.test(e)), JSON.stringify(gs.errors));
+    assert.ok(r.health().errors.some((e) => /замыкает цикл/.test(e)));
+  } finally {
+    r.close();
+    rm(dir);
+  }
 });

@@ -63,8 +63,41 @@ function readBody(req) {
   });
 }
 
+/** decodeURIComponent без исключения: битая %-последовательность -> HttpError 400. */
+function decodePath(s) {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    throw new HttpError(400, 'битая %-последовательность в адресе');
+  }
+}
+
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '[::1]'];
+
+/** Host - только localhost, 127.0.0.1 или [::1] со своим портом (защита от DNS rebinding). */
+function hostAllowed(host, port) {
+  if (!host) return false;
+  const h = String(host).toLowerCase();
+  return LOCAL_HOSTS.some((x) => h === `${x}:${port}`);
+}
+
+/** Origin - нет заголовка или своя страница http://localhost|127.0.0.1|[::1]:порт. */
+function originAllowed(origin, port) {
+  if (origin === undefined) return true;
+  return LOCAL_HOSTS.some((x) => String(origin).toLowerCase() === `http://${x}:${port}`);
+}
+
+function isJsonType(ct) {
+  return String(ct || '').split(';')[0].trim().toLowerCase() === 'application/json';
+}
+
 function serveStatic(req, res, pathname) {
-  let rel = decodeURIComponent(pathname);
+  let rel;
+  try {
+    rel = decodePath(pathname);
+  } catch (e) {
+    return sendJson(res, e.status, { error: e.message });
+  }
   if (rel === '/' || rel === '') rel = '/index.html';
   const file = path.normalize(path.join(PUBLIC, rel));
   if (!file.startsWith(PUBLIC + path.sep)) {
@@ -221,7 +254,14 @@ async function start({ dir, port = 4317, host = '127.0.0.1', now, pollMs = 1000,
   timer.unref();
 
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://localhost');
+    const port = server.address().port;
+    if (!hostAllowed(req.headers.host, port)) return sendJson(res, 403, { error: 'Host не разрешён: только localhost, 127.0.0.1, [::1]' });
+    let url;
+    try {
+      url = new URL(req.url, 'http://localhost');
+    } catch {
+      return sendJson(res, 400, { error: 'битый адрес' });
+    }
     const pathname = url.pathname;
     if (pathname === '/api/stream') {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
@@ -240,7 +280,12 @@ async function start({ dir, port = 4317, host = '127.0.0.1', now, pollMs = 1000,
       return serveStatic(req, res, pathname);
     }
     try {
-      const body = req.method === 'GET' || req.method === 'HEAD' ? null : await readBody(req);
+      const safe = req.method === 'GET' || req.method === 'HEAD';
+      if (!safe) {
+        if (!originAllowed(req.headers.origin, port)) throw new HttpError(403, 'Origin не разрешён');
+        if (!isJsonType(req.headers['content-type'])) throw new HttpError(403, 'нужен Content-Type: application/json');
+      }
+      const body = safe ? null : await readBody(req);
       let matched = null;
       let methodMismatch = false;
       for (const rt of routes) {
@@ -250,7 +295,7 @@ async function start({ dir, port = 4317, host = '127.0.0.1', now, pollMs = 1000,
           methodMismatch = true;
           continue;
         }
-        matched = { rt, params: Object.fromEntries(rt.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])])) };
+        matched = { rt, params: Object.fromEntries(rt.keys.map((k, i) => [k, decodePath(m[i + 1])])) };
         break;
       }
       if (!matched) throw new HttpError(methodMismatch ? 405 : 404, methodMismatch ? 'метод не разрешён' : `нет маршрута ${pathname}`);

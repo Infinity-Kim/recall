@@ -61,6 +61,8 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      if (eq > 2) { args[a.slice(2, eq)] = a.slice(eq + 1); continue; }
       const key = a.slice(2);
       const next = argv[i + 1];
       if (next !== undefined && !next.startsWith('--')) { args[key] = next; i++; }
@@ -220,6 +222,7 @@ function expectedSkillMirror(dir) {
   const out = new Map();
   if (!fs.existsSync(src)) return out;
   for (const skill of fs.readdirSync(src).sort()) {
+    if (skill.startsWith('_')) continue; // служебные скиллы (_шаблон и т.п.) в Codex не зеркалим
     const sdir = path.join(src, skill);
     if (!fs.statSync(sdir).isDirectory() || !fs.existsSync(path.join(sdir, 'SKILL.md'))) continue;
     for (const f of listFiles(sdir)) out.set(`${skill}/${f}`, fs.readFileSync(path.join(sdir, f)));
@@ -975,7 +978,7 @@ async function main() {
 
 module.exports = {
   parseFrontmatter, agentMdToToml, buildAgentsMd, syncCodex, checkCodexParity,
-  checkContent, findRequiresCycle, codexAgentName,
+  checkContent, findRequiresCycle, codexAgentName, parseArgs, expectedSkillMirror,
 };
 
 if (require.main === module) {
