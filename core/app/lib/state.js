@@ -313,8 +313,12 @@ class Recall {
   }
 
   // ── карточки ────────────────────────────────────────────
-  /** Очередь: просроченные повторения, затем новые карточки (лимит в день). */
-  due({ limit = 50, snap, todayIds } = {}) {
+  /**
+   * Очередь: просроченные повторения, затем новые карточки (лимит в день).
+   * node - только карточки узла; extraNew - все новые карточки узла сверх дневного лимита,
+   * в том числе закрытого узла: тему выбрали явно.
+   */
+  due({ limit = 50, snap, todayIds, node = null, extraNew = false } = {}) {
     snap = snap || this.snapshot();
     const now = snap.now;
     if (!todayIds) {
@@ -323,11 +327,16 @@ class Recall {
     }
     const dueCards = [];
     const newCards = [];
+    node = node || null;
+    extraNew = Boolean(extraNew) && Boolean(node);
+    const nodeNew = [];
     for (const c of snap.cards.list) {
+      if (node && c.node !== node) continue;
       const st = snap.cardStates.get(c.id);
       if (st && st.last_review) {
         if (st.due && Date.parse(st.due) <= now.getTime()) dueCards.push({ c, st });
       } else {
+        if (node) nodeNew.push({ c, st: null });
         const status = c.node ? snap.mastery.get(c.node)?.status : 'available';
         if (status !== 'locked') newCards.push({ c, st: null });
       }
@@ -348,14 +357,17 @@ class Recall {
     const dayStart = startOfLocalDay(now).toISOString();
     const newToday = this.db.prepare('SELECT COUNT(DISTINCT card_id) AS n FROM review_log WHERE state_before = 0 AND ts >= ?').get(dayStart).n;
     const newBudget = Math.max(0, NEW_CARDS_PER_DAY - newToday);
-    const newAvail = newCards.slice(0, newBudget);
+    const newAvail = extraNew ? nodeNew : newCards.slice(0, newBudget);
     const queue = [...dueCards, ...newAvail].slice(0, parseLimit(limit, 50));
     return {
+      node,
       due_count: dueCards.length,
       new_count: newAvail.length,
       new_total: newCards.length,
       new_today: newToday,
       new_limit: NEW_CARDS_PER_DAY,
+      // новые карточки узла, которых нет в очереди: их даёт extraNew
+      new_extra: node ? nodeNew.length - newAvail.length : 0,
       cards: queue.map(({ c, st }) => ({
         ...publicCard(c),
         node_title: nodeById.get(c.node)?.title || null,
@@ -1200,7 +1212,7 @@ const HELP = {
   usage: 'recall state <команда> [аргументы]',
   commands: {
     today: 'день плана, план на 3 ч, повторения, следующий урок, тренажёр дня, воронка',
-    'due [--limit N]': 'очередь карточек к повторению',
+    'due [--limit N] [--node id] [--extra-new]': 'очередь карточек к повторению; --node - только узел, --extra-new - все новые карточки узла сверх дневного лимита',
     'review <card_id> <1-4>': 'оценить карточку: 1 не вспомнил, 2 трудно, 3 вспомнил, 4 легко',
     'cards [--node id]': 'список карточек с состоянием',
     'cards add <json-file|json>': 'добавить карточки в learning/cards/custom.json',
@@ -1264,7 +1276,7 @@ function dispatch(r, argv, cwd) {
     case 'today':
       return r.today();
     case 'due':
-      return r.due({ limit: a.limit ?? 50 });
+      return r.due({ limit: a.limit ?? 50, node: typeof a.node === 'string' ? a.node : null, extraNew: Boolean(a['extra-new']) });
     case 'review':
       return r.review(need(sub, 'review <card_id> <1-4>'), need(x, 'review <card_id> <1-4>'));
     case 'cards':

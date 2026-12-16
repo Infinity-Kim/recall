@@ -3,6 +3,7 @@
 import { h, clear, pct, md } from '/lib/ui.js';
 import { s, marker, panZoom, rectEdgePoint, download, fill } from './svg.js';
 import { fmtNum, short, ms } from './lib.js';
+import { utilText, badgePlacement } from './view.mjs';
 
 const NW = 156;
 const NH = 54;
@@ -95,7 +96,7 @@ export function mountSchemaEditor(el, trainer, ctx) {
   const side = h('div', { class: 'se-side' });
   const btnCheck = h('button', { class: 'btn btn-primary', type: 'button', onclick: () => check() }, 'Проверить');
   const btnSim = h('button', { class: 'btn', type: 'button', 'aria-pressed': 'false', onclick: () => toggleSim() }, 'Нагрузка');
-  const loadSel = h('select', { class: 'se-load', title: 'Множитель нагрузки от требований', onchange: () => { st.load = Number(loadSel.value); runSim(); } },
+  const loadSel = h('select', { class: 'se-load', title: 'Множитель нагрузки от требований', onchange: () => { st.load = Number(loadSel.value); runSim(); placeSimBadge(true); } },
     ...LOADS.map((x) => h('option', { value: x, selected: x === 1 }, `x${String(x).replace('.', ',')}`)));
   const btnSubmit = h('button', { class: 'btn', type: 'button', onclick: () => submit() }, 'Сдать');
   const toolbar = h('div', { class: 'se-toolbar' },
@@ -109,7 +110,7 @@ export function mountSchemaEditor(el, trainer, ctx) {
     h('div', { class: 'se' }, palette, h('div', { class: 'se-main' }, toolbar, canvas), side),
     debrief);
 
-  const pz = panZoom(svg, vp, { min: 0.3, max: 2, isBackground: (t) => t === gridRect || t === svg });
+  const pz = panZoom(svg, vp, { min: 0.3, max: 2, isBackground: (t) => t === gridRect || t === svg, onChange: () => placeSimBadge() });
 
   // ── палитра ──
   palette.append(h('h3', { class: 'se-h' }, 'Компоненты'),
@@ -268,7 +269,7 @@ export function mountSchemaEditor(el, trainer, ctx) {
         s('rect', { class: 'se-box', width: NW, height: NH, rx: 8 }),
         s('text', { class: 'se-icon', x: 12, y: 31, text: c.icon || '' }),
         s('text', { class: 'se-title', x: 38, y: 22, text: fitText(n.label || c.title, 15) }),
-        s('text', { class: 'se-sub', x: 38, y: 39, text: ns ? `${short(ns.rps)} rps · ${pct(Math.min(ns.util, 9.99))}` : `${n.instances > 1 ? `×${n.instances}` : '×1'} · ${c.rps ? `${short(c.rps * n.instances)} rps` : 'источник'}` }),
+        s('text', { class: 'se-sub', x: 38, y: 39, text: ns ? `${short(ns.rps)} rps · ${utilText(ns.util)}` : `${n.instances > 1 ? `×${n.instances}` : '×1'} · ${c.rps ? `${short(c.rps * n.instances)} rps` : 'источник'}` }),
         n.instances > 1 ? s('g', { class: 'se-inst', transform: `translate(${NW - 14},-7)` }, s('rect', { x: -14, y: 0, width: 28, height: 16, rx: 8 }), s('text', { y: 12, 'text-anchor': 'middle', text: `×${n.instances}` })) : null,
         ns && ns.capacity !== null && Number.isFinite(ns.capacity) ? s('rect', { class: `se-ubar ${utilClass(ns.util)}`, x: 0, y: NH - 4, width: Math.max(2, Math.min(1, ns.util) * NW), height: 4, rx: 2 }) : null,
         bottleneck ? s('g', { class: `se-neck ${utilClass(ns.util)}`, transform: `translate(${NW / 2},${NH + 14})` }, s('rect', { x: -48, y: -10, width: 96, height: 18, rx: 9 }), s('text', { y: 3.5, 'text-anchor': 'middle', text: 'узкое место' })) : null,
@@ -387,8 +388,10 @@ export function mountSchemaEditor(el, trainer, ctx) {
   function toggleSim() {
     st.simOn = !st.simOn;
     btnSim.setAttribute('aria-pressed', String(st.simOn));
-    if (st.simOn) runSim();
-    else {
+    if (st.simOn) {
+      runSim();
+      placeSimBadge(true);
+    } else {
       render();
       renderSide();
     }
@@ -413,7 +416,21 @@ export function mountSchemaEditor(el, trainer, ctx) {
     fill(simBadge, 
       h('span', null, `Нагрузка x${String(st.load).replace('.', ',')}: ${short(sim.requirements.rps_read)} чт. + ${short(sim.requirements.rps_write)} зап./с`),
       h('span', { class: p99ok ? 'ok' : 'bad' }, `p99 чтения ${ms(sim.p99_read_ms)}${req.p99_ms ? ` / цель ${ms(req.p99_ms)}` : ''}`),
-      neck ? h('span', { class: neck.util >= 1 ? 'bad' : '' }, `узкое место: ${neck.label} ${pct(neck.util)}`) : null);
+      neck ? h('span', { class: neck.util >= 1 ? 'bad' : '' }, `узкое место: ${neck.label} ${utilText(neck.util)}`) : null);
+    placeSimBadge();
+  }
+
+  // Плашка нагрузки не должна закрывать узлы: сверху, если там свободно, иначе снизу;
+  // если заняты оба края - при включении нагрузки вид сдвигается вниз под плашку.
+  function placeSimBadge(panIfNeeded = false) {
+    const cw = canvas.clientWidth;
+    const ch = canvas.clientHeight;
+    if (!cw || !ch || simBadge.hidden) return;
+    const t = pz.get();
+    const nodes = st.schema.nodes.map((n) => ({ x: n.x * t.k + t.x, y: (n.y - 8) * t.k + t.y, w: NW * t.k, h: (NH + 32) * t.k }));
+    const place = badgePlacement({ badge: { w: simBadge.offsetWidth, h: simBadge.offsetHeight }, canvas: { w: cw, h: ch }, nodes });
+    simBadge.classList.toggle('bottom', place.pos === 'bottom');
+    if (panIfNeeded && place.dy > 0) pz.set({ y: t.y + place.dy });
   }
 
   // ── правая панель ──
@@ -552,7 +569,7 @@ export function mountSchemaEditor(el, trainer, ctx) {
       rows.length ? h('div', { class: 'se-util' }, ...rows.map((n) => h('div', { class: `se-urow ${n.id === sim.bottleneck ? 'neck' : ''}` },
         h('span', { class: 'grow' }, n.label, n.instances > 1 ? h('span', { class: 'faint' }, ` ×${n.instances}`) : null),
         h('div', { class: 'meter' }, h('i', { class: utilClass(n.util), style: { width: `${Math.min(100, n.util * 100)}%` } })),
-        h('span', { class: `num small ${utilClass(n.util)}` }, pct(n.util))))) : null,
+        h('span', { class: `num small ${utilClass(n.util)}` }, utilText(n.util))))) : null,
       sim.warnings.length ? h('ul', { class: 'small muted' }, ...sim.warnings.slice(0, 4).map((w) => h('li', null, w.message))) : null,
       h('p', { class: 'faint small' }, 'Подними множитель нагрузки - увидишь, что сломается первым.'));
   }
@@ -614,7 +631,7 @@ export function mountSchemaEditor(el, trainer, ctx) {
           row('Связи', m.edges, r.edges),
           row('p99 чтения', ms(m.p99_read_ms), ms(r.p99_read_ms)),
           row('p99 записи', ms(m.p99_write_ms), ms(r.p99_write_ms)),
-          row('Узкое место', m.bottleneck ? `${m.bottleneck.label} ${pct(m.bottleneck.util)}` : '-', r.bottleneck ? `${r.bottleneck.label} ${pct(r.bottleneck.util)}` : '-'),
+          row('Узкое место', m.bottleneck ? `${m.bottleneck.label} ${utilText(m.bottleneck.util)}` : '-', r.bottleneck ? `${r.bottleneck.label} ${utilText(r.bottleneck.util)}` : '-'),
           row('Перегружено узлов', m.overloaded, r.overloaded))) : null,
       cmp.missing_types && cmp.missing_types.length ? h('p', { class: 'small' }, 'В эталоне есть, у тебя нет: ', cmp.missing_types.map(typeTitle).join(', ')) : null,
       cmp.extra_types && cmp.extra_types.length ? h('p', { class: 'small muted' }, 'У тебя есть, в эталоне нет: ', cmp.extra_types.map(typeTitle).join(', '), '. Это не ошибка, если ты можешь объяснить зачем.') : null,

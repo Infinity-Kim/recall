@@ -164,7 +164,7 @@ function buildRoutes(r) {
 
   add('GET', '/api/health', () => r.health());
   add('GET', '/api/today', () => r.today());
-  add('GET', '/api/due', (c) => r.due({ limit: Number(q(c, 'limit', 50)) }));
+  add('GET', '/api/due', (c) => r.due({ limit: Number(q(c, 'limit', 50)), node: q(c, 'node') || null, extraNew: ['1', 'true'].includes(q(c, 'extra_new', '')) }));
   add('POST', '/api/review', (c) => r.review(c.body?.card_id, c.body?.rating));
   add('GET', '/api/cards', (c) => r.cardsList({ node: q(c, 'node') }));
   add('POST', '/api/cards', (c) => r.cardsAdd(c.body));

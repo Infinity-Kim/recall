@@ -491,9 +491,12 @@ function mountCards(el) {
   let busy = false;
   const node = api.params().node;
 
-  const load = async () => {
-    const d = await api.get(`/api/due?limit=100`);
-    queue = node ? d.cards.filter((c) => c.node === node) : d.cards;
+  const load = async (extra = false) => {
+    const qs = new URLSearchParams({ limit: '100' });
+    if (node) qs.set('node', node);
+    if (node && extra === true) qs.set('extra_new', '1');
+    const d = await api.get(`/api/due?${qs}`);
+    queue = d.cards;
     idx = 0;
     revealed = false;
     picked = null;
@@ -556,10 +559,18 @@ function mountCards(el) {
             ? empty(
                 `Сессия закончена: ${pl(reviewed, 'карточка', 'карточки', 'карточек')}`,
                 `Не вспомнил ${stats[1]}, трудно ${stats[2]}, вспомнил ${stats[3]}, легко ${stats[4]}. Следующие повторения FSRS поставит сам.`,
-                h('button', { class: 'btn', type: 'button', onclick: load }, 'Проверить ещё')
+                h('button', { class: 'btn', type: 'button', onclick: () => load() }, 'Проверить ещё')
               )
             : node
-            ? empty('По этой теме сейчас нечего повторять', `Карточки темы ещё не в очереди: новые идут по порядку плана, до ${d?.new_limit ?? 20} в день.`, h('button', { class: 'btn', type: 'button', onclick: () => go('cards') }, 'Все карточки'))
+            ? d?.new_extra
+              ? empty(
+                  'По этой теме сейчас нечего повторять',
+                  `Новых карточек темы: ${d.new_extra}. Они сверх дневного лимита (${d.new_limit}) - можно начать сейчас.`,
+                  h('div', { class: 'row' },
+                    h('button', { class: 'btn btn-primary', type: 'button', onclick: () => load(true).catch((e) => toast(e.message)) }, 'Учить новые по теме'),
+                    h('button', { class: 'btn', type: 'button', onclick: () => go('cards') }, 'Все карточки'))
+                )
+              : empty('По этой теме сейчас нечего повторять', 'Новых карточек по теме нет, повторения FSRS поставит в срок.', h('button', { class: 'btn', type: 'button', onclick: () => go('cards') }, 'Все карточки'))
             : empty('Карточек к повторению нет', d && d.new_total > d.new_count ? `Лимит новых на сегодня (${d.new_limit}) выбран. Завтра будут ещё.` : 'Новые карточки появятся, когда агент добавит их в learning/cards или откроются новые узлы.')
         )
       );

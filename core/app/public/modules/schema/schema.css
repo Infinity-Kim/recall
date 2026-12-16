@@ -46,6 +46,7 @@
 .se-empty[hidden] { display: none; }
 .se-simbadge { position: absolute; left: 10px; top: 10px; display: flex; gap: 6px; flex-wrap: wrap; pointer-events: none; max-width: calc(100% - 20px); }
 .se-simbadge[hidden] { display: none; }
+.se-simbadge.bottom { top: auto; bottom: 10px; }
 .se-simbadge span { background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 1px 9px; font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .se-simbadge span.ok { color: var(--good); border-color: var(--good); }
 .se-simbadge span.bad { color: var(--bad); border-color: var(--bad); background: var(--bad-soft); }
@@ -163,6 +164,7 @@
 .qz-done { padding: 10px 14px; display: flex; flex-direction: column; gap: 2px; border-left: 3px solid var(--border-strong); }
 .qz-done.ok { border-left-color: var(--good); }
 .qz-done.bad { border-left-color: var(--bad); }
+.qz-right-opt { margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--border); }
 .qz-order { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; counter-reset: qz; }
 .qz-item { display: flex; align-items: center; gap: 10px; border: 1px solid var(--border-strong); background: var(--surface); border-radius: var(--r-sm); padding: 8px 10px; counter-increment: qz; }
 .qz-item::before { content: counter(qz); color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 1.2em; }

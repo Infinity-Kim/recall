@@ -2,6 +2,7 @@
 import { h, clear, md } from '/lib/ui.js';
 import { fmtNum } from './lib.js';
 import { fill } from './svg.js';
+import { scenarioReview } from './view.mjs';
 
 const INPUT_TITLES = {
   dau: 'DAU, пользователей в день',
@@ -157,14 +158,17 @@ export function mountScenario(el, trainer, ctx) {
 
   function render() {
     clear(box);
-    // пройденные шаги - свёрнуто
+    // пройденные шаги - свёрнуто; при ошибке рядом верный вариант и почему
+    const review = scenarioReview(steps, st.picks);
     for (let k = 0; k < st.i && k < steps.length; k++) {
-      const step = steps[k];
-      const p = st.picks[k];
-      const ok = step.options[p] && step.options[p].correct;
-      box.append(h('div', { class: `panel qz-done ${ok ? 'ok' : 'bad'}` },
-        h('div', { class: 'faint small' }, `Шаг ${k + 1}`), h('div', null, step.situation),
-        h('div', { class: 'small' }, ok ? '✓ ' : '✗ ', step.options[p].text)));
+      const r = review[k];
+      box.append(h('div', { class: `panel qz-done ${r.ok ? 'ok' : 'bad'}` },
+        h('div', { class: 'faint small' }, `Шаг ${k + 1}`), h('div', null, r.situation),
+        h('div', { class: 'small' }, r.ok ? '✓ ' : '✗ Твой ответ: ', r.picked ? r.picked.text : 'нет ответа'),
+        !r.ok && r.picked && r.picked.why ? h('div', { class: 'small muted' }, r.picked.why) : null,
+        ...r.right.map((o) => h('div', { class: 'qz-right-opt' },
+          h('div', { class: 'small' }, '✓ Верно: ', o.text),
+          o.why ? h('div', { class: 'small muted' }, o.why) : null))));
     }
     if (st.i >= steps.length) return finish();
     const step = steps[st.i];
