@@ -18,7 +18,15 @@
  *   чтение в SQL - на реплики, если сервис с ними соединён, иначе на primary/шарды;
  * - cache/cdn отдаёт hit_ratio, промахи шлёт своим детям (read-through) или возвращает
  *   родителю (cache-aside);
- * - queue/stream - асинхронно: путь ответа клиенту заканчивается на очереди;
+ * - queue/stream - асинхронно: путь ответа клиенту заканчивается на очереди; повторный заход
+ *   доставки в узел, через который запрос уже прошёл (шлюз подписан на шину), - конец доставки, не цикл;
+ * - запись идёт в источник правды: в LLM (llm_gateway, llm_api) она не уходит - модель не хранит
+ *   состояние, её вызов учтён в чтении; производные индексы (search, vector_db) не получают запись
+ *   напрямую, если у сервиса есть очередь или SQL - их обновляет индексатор;
+ * - хранилище с ребром в очередь (CDC, событие о загрузке) отдаёт ей запись асинхронно;
+ * - router с кэшем: llm_gateway читает кэш ответов (cache-aside, промахи - к моделям), прочие
+ *   роутеры обращаются к кэшу сбоку (лимит, сессия) - кэш видит весь поток, поток идёт дальше;
+ *   очереди у роутера получают асинхронную копию потока (учёт, аудит) и не делят его;
  * - primary реплицирует запись на соединённые с ним реплики (нагрузка + lag);
  * - side (scheduler, monitoring) в трафике не участвует.
  */
@@ -35,6 +43,9 @@
   const MAX_PATHS = 20000;
   const MAX_PUSH = 50000; // бюджет вызовов push: полносвязные app-слои дают экспоненту путей
   const SQL_TYPES = new Set(['db_primary', 'db_replica', 'db_shard']);
+  const LLM_TYPES = new Set(['llm_gateway', 'llm_api']);
+  const DERIVED_TYPES = new Set(['search', 'vector_db']);
+  const CACHE_ASIDE_ROUTERS = new Set(['llm_gateway']);
 
   function catalogIndex(catalog) {
     if (catalog && catalog._index) return catalog._index;
@@ -107,19 +118,24 @@
 
   function role(n) { return n.comp.role || 'app'; }
 
-  /** Поиск циклов (без учёта рёбер primary<->replica - это репликация). */
+  /**
+   * Поиск циклов запросов. Не считаются: репликация primary<->replica, доставка из очереди или
+   * потока (асинхронное ребро: подписчик получает новое сообщение, а не ждёт ответа на свой
+   * запрос) и ребро в client (ответ клиенту, а не новый запрос).
+   */
   function findCycles(g) {
     const color = new Map();
     const cycles = [];
     const stack = [];
-    const isRepl = (e) => {
-      const a = g.byId.get(e.from).type; const b = g.byId.get(e.to).type;
-      return (a === 'db_primary' && b === 'db_replica') || (a === 'db_replica' && b === 'db_primary');
+    const skip = (e) => {
+      const a = g.byId.get(e.from); const b = g.byId.get(e.to);
+      if ((a.type === 'db_primary' && b.type === 'db_replica') || (a.type === 'db_replica' && b.type === 'db_primary')) return true;
+      return role(a) === 'queue' || role(b) === 'source';
     };
     function dfs(id) {
       color.set(id, 1); stack.push(id);
       for (const e of g.out.get(id)) {
-        if (isRepl(e)) continue;
+        if (skip(e)) continue;
         const c = color.get(e.to) || 0;
         if (c === 1) cycles.push(stack.slice(stack.indexOf(e.to)).concat(e.to));
         else if (c === 0) dfs(e.to);
@@ -190,6 +206,8 @@
       if (++pushCount > MAX_PUSH) { pushCut = true; return 0; }
       if (amount < EPS) return;
       if (path.includes(id)) {
+        // асинхронная доставка вернулась в узел, через который запрос уже прошёл: подписка, не цикл
+        if (ctx.async) return;
         flags.cycleCut = true;
         record(cls, amount, path, ctx, 'cycle');
         return;
@@ -205,6 +223,9 @@
         if (cls === 'write' && n.type === 'db_replica') flags.writesToReplica.push(id);
         if (cls === 'read' && SQL_TYPES.has(n.type) && !ctx.cached) flags.uncachedReads.push(id);
         if (cls === 'write' && n.type === 'db_primary') replicate(n, amount);
+        // CDC или событие хранилища: запись уходит в очередь асинхронно
+        const qs = kids.filter((k) => role(k) === 'queue');
+        if (cls === 'write' && qs.length) fanOut(qs, 'write', amount, p, { ...ctx, record: false, async: true });
         // внешний LLM/хранилище может быть прокси дальше, но обычно это конец пути
         const fwd = kids.filter((k) => !(SQL_TYPES.has(n.type) && SQL_TYPES.has(k.type)));
         if (fwd.length && r === 'external') { fanOut(fwd, cls, amount, p, ctx); return; }
@@ -214,7 +235,7 @@
       if (r === 'queue') {
         record(cls, amount, p, ctx, 'async');
         if (!kids.length) { flags.queueNoConsumer.add(id); return; }
-        const nctx = { ...ctx, record: false };
+        const nctx = { ...ctx, record: false, async: true };
         // поток: каждая группа потребителей получает всё; очередь: потребители делят
         if (n.type === 'stream') fanOut(kids, 'write', amount, p, nctx);
         else for (const [k, a] of splitByInstances(kids, amount)) push(k.id, 'write', a, p, nctx);
@@ -238,10 +259,7 @@
         record(cls, amount, p, ctx, r === 'app' ? 'served' : 'dead_end');
         return;
       }
-      if (r === 'router' || r === 'source') {
-        for (const [k, a] of splitByInstances(kids, amount)) push(k.id, cls, a, p, ctx);
-        return;
-      }
+      if (r === 'router' || r === 'source') { routeRouter(n, kids, cls, amount, p, ctx); return; }
       routeApp(n, kids, cls, amount, p, ctx);
     }
 
@@ -251,11 +269,36 @@
       for (const list of groups.values()) for (const [k, a] of splitByInstances(list, amount)) push(k.id, cls, a, p, ctx);
     }
 
+    function routeRouter(n, kids, cls, amount, p, ctx) {
+      const caches = kids.filter((k) => role(k) === 'cache' && k.type !== 'cdn');
+      const queues = kids.filter((k) => role(k) === 'queue');
+      const targets = kids.filter((k) => !caches.includes(k) && !queues.includes(k));
+      if (!targets.length) {
+        for (const [k, a] of splitByInstances(kids, amount)) push(k.id, cls, a, p, ctx);
+        return;
+      }
+      const actx = { ...ctx, record: false, async: true };
+      for (const [q, a] of splitByInstances(queues, amount)) push(q.id, 'write', a, p, actx);
+      let rest = amount;
+      let restPath = p;
+      if (caches.length && cls === 'read' && CACHE_ASIDE_ROUTERS.has(n.type)) {
+        rest = 0;
+        for (const [c, a] of splitByInstances(caches, amount)) {
+          const miss = push(c.id, 'read', a, p, ctx) || 0;
+          rest += miss;
+          if (miss > EPS) restPath = p.concat(c.id);
+        }
+      } else if (caches.length) {
+        for (const [c, a] of splitByInstances(caches, amount)) push(c.id, cls, a, p, { ...ctx, record: false });
+      }
+      for (const [k, a] of splitByInstances(targets, rest)) push(k.id, cls, a, restPath, ctx);
+    }
+
     function routeApp(n, kids, cls, amount, p, ctx) {
       const caches = kids.filter((k) => role(k) === 'cache');
       const queues = kids.filter((k) => role(k) === 'queue');
       const sql = kids.filter((k) => SQL_TYPES.has(k.type));
-      const others = kids.filter((k) => role(k) !== 'cache' && role(k) !== 'queue' && !SQL_TYPES.has(k.type));
+      let others = kids.filter((k) => role(k) !== 'cache' && role(k) !== 'queue' && !SQL_TYPES.has(k.type));
       let handled = false;
       if (cls === 'read') {
         let toSql = amount;
@@ -286,6 +329,9 @@
         }
         if (others.length) { fanOut(others, 'read', amount, p, ctx); handled = true; }
       } else {
+        // запись - в источник правды: модель её не хранит, производный индекс обновит индексатор
+        const sink = queues.length || sql.length;
+        others = others.filter((k) => !LLM_TYPES.has(k.type) && !(sink && DERIVED_TYPES.has(k.type)));
         if (queues.length) {
           for (const [q, a] of splitByInstances(queues, amount)) push(q.id, 'write', a, p, ctx);
           handled = true;
