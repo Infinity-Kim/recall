@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recall</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%232f5fd0'/%3E%3Cpath d='M5 11V5h3.2a1.9 1.9 0 0 1 0 3.8H5m3.2 0L11 11' stroke='white' stroke-width='1.6' fill='none'/%3E%3C/svg%3E">
+  <script>
+    (function () {
+      var t = localStorage.getItem('recall.theme');
+      if (!t) t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">Recall <span class="brand-day" id="brand-day"></span></div>
+      <nav class="tabs" id="tabs" role="tablist" aria-label="Разделы"></nav>
+      <div class="topbar-tools">
+        <span class="live" id="live" title="Нет связи с сервером"></span>
+        <button class="btn btn-ghost btn-sm" id="theme" type="button" title="Сменить тему">Тема</button>
+      </div>
+    </div>
+  </header>
+  <main id="view" tabindex="-1"></main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

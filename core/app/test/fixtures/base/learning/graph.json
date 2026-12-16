@@ -1,0 +1,36 @@
+{"version":1,
+ "sections":[
+  {"id":"net","title":"Сеть и API","order":1},
+  {"id":"db","title":"Базы данных","order":2},
+  {"id":"sd","title":"System design","order":3},
+  {"id":"ai","title":"AI-native","order":4},
+  {"id":"job","title":"Поиск работы","order":5}],
+ "nodes":[
+  {"id":"net.http","title":"HTTP и REST","section":"net","turn":1,"competencies":["api_design"],"skill":"net-http","days":[1,15],"summary":"Методы, коды, идемпотентность, кэширование ответов.","interview_freq":18,"est_minutes":45},
+  {"id":"net.rpc_grpc","title":"RPC и gRPC","section":"net","turn":2,"competencies":["api_design"],"skill":"net-rpc","days":[9],"summary":"Контракт в proto, стриминг, дедлайны.","interview_freq":7,"est_minutes":40},
+  {"id":"db.sql_basics","title":"SQL: основы","section":"db","turn":1,"competencies":["data_modeling"],"skill":"db-sql","days":[2],"summary":"JOIN, GROUP BY, нормализация.","interview_freq":15,"est_minutes":45},
+  {"id":"db.indexes","title":"Индексы","section":"db","turn":1,"competencies":["data_modeling"],"skill":"db-indexes","days":[3,17],"summary":"B-tree, составные индексы, EXPLAIN.","interview_freq":20,"est_minutes":50},
+  {"id":"db.transactions","title":"Транзакции и изоляция","section":"db","turn":1,"competencies":["data_consistency"],"skill":"db-tx","days":[4],"summary":"ACID, уровни изоляции, аномалии.","interview_freq":16,"est_minutes":50},
+  {"id":"db.replication","title":"Репликация","section":"db","turn":1,"competencies":["data_consistency"],"skill":"db-replication","days":[8,22],"summary":"Async и sync, лаг, failover.","interview_freq":12,"est_minutes":60},
+  {"id":"cache.basics","title":"Кэширование","section":"sd","turn":1,"competencies":["scaling"],"skill":"cache-basics","days":[10],"summary":"Cache-aside, TTL, инвалидация.","interview_freq":14,"est_minutes":45},
+  {"id":"queue.basics","title":"Очереди","section":"sd","turn":1,"competencies":["scaling"],"skill":"queue-basics","days":[11],"summary":"At-least-once, идемпотентные консьюмеры.","interview_freq":11,"est_minutes":45},
+  {"id":"load.capacity","title":"Оценка нагрузки","section":"sd","turn":1,"competencies":["scaling"],"skill":"load-capacity","days":[12],"summary":"RPS, объём данных, запас по ёмкости.","interview_freq":9,"est_minutes":40},
+  {"id":"sd.method","title":"Метод system design","section":"sd","turn":1,"competencies":["system_design"],"skill":"sd-method","days":[12,13],"summary":"Требования, оценка, схема, узкие места.","interview_freq":17,"est_minutes":60},
+  {"id":"ai.agent_workflow","title":"Работа с агентом","section":"ai","turn":1,"competencies":["ai_workflow"],"skill":"ai-native-agent-workflow","days":[5],"summary":"План, контекст, проверка результата агента.","interview_freq":8,"est_minutes":45},
+  {"id":"ai.rag","title":"RAG","section":"ai","turn":2,"competencies":["llm_products"],"skill":"llm-products","days":[14],"summary":"Чанки, эмбеддинги, ранжирование, оценка.","interview_freq":6,"est_minutes":50},
+  {"id":"job.resume","title":"Резюме","section":"job","turn":1,"competencies":["job_hunt"],"skill":"resume","days":[1],"summary":"Достижения цифрами, ключевые слова вакансии.","interview_freq":0,"est_minutes":30},
+  {"id":"job.funnel","title":"Воронка откликов","section":"job","turn":1,"competencies":["job_hunt"],"skill":"job-hunt","days":[2],"summary":"Каналы, объём откликов, конверсии.","interview_freq":0,"est_minutes":30}
+ ],
+ "edges":[
+  {"from":"db.sql_basics","to":"db.indexes","type":"requires"},
+  {"from":"db.sql_basics","to":"db.transactions","type":"requires"},
+  {"from":"db.transactions","to":"db.replication","type":"requires"},
+  {"from":"net.http","to":"net.rpc_grpc","type":"requires"},
+  {"from":"net.http","to":"cache.basics","type":"requires"},
+  {"from":"cache.basics","to":"sd.method","type":"requires"},
+  {"from":"load.capacity","to":"sd.method","type":"requires"},
+  {"from":"queue.basics","to":"sd.method","type":"related"},
+  {"from":"ai.agent_workflow","to":"ai.rag","type":"requires"},
+  {"from":"job.resume","to":"job.funnel","type":"requires"},
+  {"from":"db.indexes","to":"db.replication","type":"related"}
+ ]}

@@ -1,0 +1,40 @@
+{
+  "id": "fund-orders-queue",
+  "type": "schema",
+  "title": "Приём заказов: очередь и воркеры",
+  "nodes": ["queue.basics", "load.capacity"],
+  "turn": 2,
+  "brief": "Распродажа: 3 000 заказов в секунду и 2 000 просмотров статуса. Обработка заказа - 100 мс (оплата, склад). Пользователь должен получить ответ сразу, а заказ - не потеряться, даже если воркер упал.",
+  "requirements": {"rps_read": 2000, "rps_write": 3000, "p99_ms": 200, "availability": "99.9"},
+  "palette": ["client", "lb", "service", "queue", "worker", "db_primary", "db_replica", "cache"],
+  "rules": [
+    {"id": "r1", "kind": "requires_component", "params": {"type": "queue"}, "message": "синхронная обработка 100 мс на 3 000 rps - это 300 занятых потоков", "hint": "что если принять заказ и обработать потом?"},
+    {"id": "r2", "kind": "path", "params": {"from_type": "service", "via_type": "queue", "to_type": "db_primary"}, "message": "заказ должен дойти до базы через очередь", "hint": "кто забирает задачи из очереди?"},
+    {"id": "r3", "kind": "forbid_edge", "params": {"from_type": "worker", "to_type": "db_replica"}, "message": "воркер пишет в реплику", "hint": "реплика только для чтения"},
+    {"id": "r4", "kind": "edge_protocol", "params": {"from_type": "service", "to_type": "queue", "protocol": ["amqp", "kafka"]}, "message": "в очередь пишут по amqp или kafka", "hint": "какой протокол у RabbitMQ?"},
+    {"id": "r5", "kind": "no_spof", "params": {"type": "worker"}, "message": "один воркер - упал, и заказы встали", "hint": "сколько воркеров нужно на 3 000 задач по 500 в секунду?"},
+    {"id": "r6", "kind": "capacity", "params": {}, "message": "узел не выдержит пик", "hint": "репликация тоже нагрузка: каждая реплика применяет все записи"},
+    {"id": "r7", "kind": "writes_to_primary", "params": {}, "message": "запись должна идти в primary", "hint": "реплика только читает"}
+  ],
+  "reference": {
+    "nodes": [
+      {"id": "c", "type": "client"},
+      {"id": "lb", "type": "lb", "instances": 2},
+      {"id": "s", "type": "service", "instances": 4},
+      {"id": "q", "type": "queue", "instances": 2},
+      {"id": "w", "type": "worker", "instances": 8},
+      {"id": "p", "type": "db_primary"},
+      {"id": "r", "type": "db_replica", "instances": 2}
+    ],
+    "edges": [
+      {"from": "c", "to": "lb", "protocol": "http"},
+      {"from": "lb", "to": "s", "protocol": "http"},
+      {"from": "s", "to": "q", "protocol": "amqp"},
+      {"from": "s", "to": "r", "protocol": "sql"},
+      {"from": "q", "to": "w", "protocol": "amqp"},
+      {"from": "w", "to": "p", "protocol": "sql"},
+      {"from": "p", "to": "r", "protocol": "sql"}
+    ]
+  },
+  "debrief": "Очередь отвязывает ответ пользователю от обработки: сервис кладёт задачу за 5 мс, воркеры разбирают её в своём темпе. 3 000 задач по 500 в секунду на воркер - это 6 воркеров, 8 дают запас на падение. Реплики применяют все 3 000 записей, поэтому одна реплика с 2 000 чтений уже перегружена: нужно 2. Риск - дубли: воркер упал после оплаты, задача вернулась в очередь. Лечится идемпотентностью по id заказа."
+}

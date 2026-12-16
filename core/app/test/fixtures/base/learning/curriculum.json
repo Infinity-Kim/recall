@@ -1,0 +1,7 @@
+{"version":"2.0","domain":"Оффер за 30 дней","days_total":30,
+ "funnel":{"daily_applications":5},
+ "days":[
+  {"day":1,"title":"Старт: резюме и HTTP","goal":"Резюме готово, первые 5 откликов","nodes":["job.resume","net.http"]},
+  {"day":12,"title":"Нагрузка и метод system design","goal":"Оценить нагрузку ленты и пройти метод на сокращателе","nodes":["load.capacity","sd.method"]}
+ ],
+ "lessons":[]}

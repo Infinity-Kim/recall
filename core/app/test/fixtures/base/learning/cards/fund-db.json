@@ -1,0 +1,12 @@
+[
+ {"id":"db-sql-01","node":"db.sql_basics","type":"qa","front":"Чем LEFT JOIN отличается от INNER JOIN?","back":"LEFT JOIN оставляет все строки левой таблицы, для строк без пары подставляет NULL. INNER JOIN оставляет только строки с парой.","tags":["interview"]},
+ {"id":"db-sql-02","node":"db.sql_basics","type":"choice","front":"Что выполнится раньше в SELECT-запросе?","choices":["ORDER BY","WHERE","SELECT"],"answer":1,"explain":"Порядок: FROM, WHERE, GROUP BY, HAVING, SELECT, ORDER BY."},
+ {"id":"db-sql-03","node":"db.sql_basics","type":"cloze","front":"Условие на агрегаты пишут в {{c1::HAVING}}, а не в WHERE","back":"WHERE фильтрует строки до группировки, HAVING - группы после."},
+ {"id":"db-idx-01","node":"db.indexes","type":"qa","front":"Когда составной индекс (a, b) не поможет?","back":"Когда фильтр только по b: индекс упорядочен сначала по a.","tags":["interview"]},
+ {"id":"db-idx-02","node":"db.indexes","type":"choice","front":"Какая структура у индекса по умолчанию в PostgreSQL?","choices":["Hash","B-tree","GIN","BRIN"],"answer":1,"explain":"CREATE INDEX без USING создаёт B-tree."},
+ {"id":"db-idx-03","node":"db.indexes","type":"cloze","front":"План запроса смотрят через {{c1::EXPLAIN ANALYZE}}","back":"EXPLAIN показывает план, ANALYZE ещё и выполняет запрос с замером."},
+ {"id":"db-tx-01","node":"db.transactions","type":"qa","front":"Что такое фантомное чтение?","back":"Повторный запрос в той же транзакции видит новые строки, вставленные другой транзакцией."},
+ {"id":"db-tx-02","node":"db.transactions","type":"choice","front":"Какой уровень изоляции по умолчанию в PostgreSQL?","choices":["Read uncommitted","Read committed","Repeatable read","Serializable"],"answer":1,"explain":"Read committed."},
+ {"id":"db-repl-01","node":"db.replication","type":"qa","front":"Почему после записи в primary чтение с реплики может вернуть старое значение?","back":"Асинхронная репликация: реплика применяет WAL с задержкой (lag).","tags":["interview"]},
+ {"id":"db-repl-02","node":"db.replication","type":"cloze","front":"Async-репликация даёт {{c1::lag}} на чтении с реплики","back":"Лечат чтением своих записей с primary или ожиданием позиции WAL."}
+]

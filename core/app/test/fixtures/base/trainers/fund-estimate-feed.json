@@ -1,0 +1,7 @@
+{"id":"fund-estimate-feed","type":"estimate","title":"Нагрузка ленты новостей","nodes":["load.capacity"],"turn":1,
+ "brief":"Лента: 10 млн пользователей в день, каждый открывает ленту 5 раз, пик в 3 раза выше среднего.",
+ "inputs":{"dau":10000000,"opens_per_user":5,"peak_factor":3},
+ "questions":[
+  {"ask":"Средний RPS чтения ленты","answer":580,"tolerance":0.3,"unit":"rps","explain":"10 млн × 5 / 86 400 ≈ 580"},
+  {"ask":"Пиковый RPS чтения","answer":1740,"tolerance":0.3,"unit":"rps","explain":"580 × 3 ≈ 1 740"}],
+ "debrief":"Сначала средний RPS, потом пик через множитель."}

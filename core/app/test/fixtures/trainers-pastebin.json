@@ -1,0 +1,33 @@
+{
+  "id": "fund-pastebin",
+  "type": "schema",
+  "title": "Pastebin: первый сервис с базой",
+  "nodes": ["sd.method", "db.sql_basics"],
+  "turn": 1,
+  "brief": "Сервис заметок по ссылке: пользователь сохраняет текст и получает короткую ссылку, другие открывают её. 1 500 чтений и 100 записей в секунду в пике. Нужно пережить падение одного экземпляра сервиса.",
+  "requirements": {"rps_read": 1500, "rps_write": 100, "data_gb": 50, "p99_ms": 150, "availability": "99.9"},
+  "palette": ["client", "lb", "service", "db_primary", "db_replica", "cache"],
+  "rules": [
+    {"id": "r1", "kind": "requires_component", "params": {"type": "lb"}, "message": "без балансировщика клиент знает адрес одного сервера", "hint": "куда пойдёт клиент, если этот сервер упадёт?"},
+    {"id": "r2", "kind": "no_spof", "params": {"type": "service"}, "message": "один экземпляр сервиса - падение = простой", "hint": "сервис без состояния: сколько стоит второй экземпляр?"},
+    {"id": "r3", "kind": "path", "params": {"from_type": "client", "to_type": "db_primary"}, "message": "данные не доходят до базы", "hint": "проведи стрелки от клиента до базы"},
+    {"id": "r4", "kind": "forbid_edge", "params": {"from_type": "client", "to_type": "db_primary"}, "message": "клиент не ходит в базу напрямую", "hint": "кто проверит права и формат запроса?"},
+    {"id": "r5", "kind": "edge_protocol", "params": {"from_type": "service", "to_type": "db_primary", "protocol": "sql"}, "message": "сервис говорит с базой на SQL", "hint": "какой протокол у Postgres?"},
+    {"id": "r6", "kind": "capacity", "params": {}, "message": "узел не выдержит пик", "hint": "посмотри красный узел: добавь экземпляры или разгрузи его"},
+    {"id": "r7", "kind": "writes_to_primary", "params": {}, "message": "запись должна идти в primary", "hint": "реплика только читает"}
+  ],
+  "reference": {
+    "nodes": [
+      {"id": "c", "type": "client"},
+      {"id": "lb", "type": "lb"},
+      {"id": "s", "type": "service", "instances": 2},
+      {"id": "db", "type": "db_primary"}
+    ],
+    "edges": [
+      {"from": "c", "to": "lb", "protocol": "http"},
+      {"from": "lb", "to": "s", "protocol": "http"},
+      {"from": "s", "to": "db", "protocol": "sql"}
+    ]
+  },
+  "debrief": "1 600 rps - это треть одной базы на 5 000 rps, поэтому кэш и реплики здесь не нужны. Нужны 2 экземпляра сервиса за балансировщиком: падение одного не роняет сервис. Сам балансировщик тоже единая точка отказа, его страхуют вторым или облачным LB. Следующий шаг роста - кэш, когда чтений станет больше 3 000."
+}

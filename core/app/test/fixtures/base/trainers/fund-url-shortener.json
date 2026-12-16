@@ -1,0 +1,6 @@
+{"id":"fund-url-shortener","type":"schema","title":"Сокращатель ссылок","nodes":["sd.method","cache.basics"],"turn":1,
+ "brief":"Сервис коротких ссылок: 10 000 RPS чтения, 500 RPS записи.","requirements":{"rps_read":10000,"rps_write":500,"data_gb":500,"p99_ms":100,"availability":"99.9"},
+ "palette":["client","lb","service","cache","db_primary","db_replica","queue"],
+ "rules":[{"id":"r1","kind":"requires_component","params":{"type":"cache"},"message":"чтение 20:1 без кэша упрётся в БД","hint":"что дешевле: ещё реплика или кэш?"}],
+ "reference":{"nodes":[{"id":"n1","type":"client"},{"id":"n2","type":"lb"}],"edges":[{"from":"n1","to":"n2","protocol":"http"}]},
+ "debrief":"Кэш снимает основную нагрузку чтения."}

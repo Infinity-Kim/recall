@@ -1,0 +1,21 @@
+{
+  "name": null,
+  "onboarding_done": false,
+  "learner_profile": null,
+  "profile_notes": null,
+  "goal": null,
+  "level": null,
+  "background": null,
+  "pace": null,
+  "style": null,
+  "help_seeking": null,
+  "time_budget": null,
+  "started": null,
+  "xp": 0,
+  "level_num": 1,
+  "level_title": "{{LEVEL_1_TITLE}}",
+  "streak_current": 0,
+  "streak_best": 0,
+  "last_session": null,
+  "achievements": []
+}

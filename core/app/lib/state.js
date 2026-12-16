@@ -1,0 +1,1017 @@
+'use strict';
+/**
+ * Слой состояния обучалки: один на агентов (CLI) и веб (API).
+ * CLI: node recall-core/bin/recall.js state <команда> ...  -> JSON в stdout.
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+const { openDb, tx } = require('./db');
+const { Content } = require('./content');
+const fsrs = require('./fsrs');
+const { computeMastery, MASTERED, normScore } = require('./mastery');
+const { writeJsonAtomic, readJsonSafe, localDate, startOfLocalDay, parseJsonArg, DAY_MS } = require('./util');
+
+const PLAN_DAYS = 30;
+const DAY_MINUTES = 180;
+const NEW_CARDS_PER_DAY = 20;
+const DEFAULT_DAILY_APPLICATIONS = 5;
+
+const STAGES = Object.freeze(['found', 'applied', 'hr', 'tech', 'final', 'offer', 'rejected']);
+const STAGE_TITLES = Object.freeze({
+  found: 'Найдено',
+  applied: 'Отклик',
+  hr: 'HR',
+  tech: 'Тех',
+  final: 'Финал',
+  offer: 'Оффер',
+  rejected: 'Отказ',
+});
+const CARD_TYPES = new Set(['qa', 'choice', 'cloze']);
+const STATUS_TITLES = Object.freeze({ locked: 'закрыт', available: 'доступен', learning: 'в работе', mastered: 'освоен' });
+
+class UserError extends Error {}
+
+const json = (v) => (v == null ? null : JSON.stringify(v));
+const unjson = (s) => {
+  if (s == null) return null;
+  try {
+    return JSON.parse(s);
+  } catch {
+    return s;
+  }
+};
+
+function stageIndex(s) {
+  return STAGES.indexOf(s);
+}
+
+class Recall {
+  /**
+   * @param {string} dir - корень обучалки
+   * @param {{now?: () => Date, db?: object}} [opts]
+   */
+  constructor(dir, opts = {}) {
+    this.dir = path.resolve(dir);
+    this.content = new Content(this.dir);
+    this.db = opts.db || openDb(this.dir);
+    this._now = opts.now || (() => new Date());
+  }
+
+  now() {
+    return this._now();
+  }
+
+  close() {
+    try {
+      this.db.close();
+    } catch {}
+  }
+
+  // ── снимок состояния ────────────────────────────────────
+  cardStates() {
+    const m = new Map();
+    for (const r of this.db.prepare('SELECT * FROM card_state').all()) m.set(r.card_id, r);
+    return m;
+  }
+
+  trainerBest() {
+    const m = new Map();
+    for (const r of this.db.prepare('SELECT trainer_id, MAX(score) AS best, COUNT(*) AS n FROM trainer_attempts GROUP BY trainer_id').all()) {
+      m.set(r.trainer_id, r.best);
+    }
+    return m;
+  }
+
+  snapshot() {
+    const now = this.now();
+    const { graph, errors: gErr, source } = this.content.graph();
+    const cards = this.content.cards();
+    const trainers = this.content.trainers();
+    const competencies = this.content.competencies();
+    const cardStates = this.cardStates();
+    const trainerBest = this.trainerBest();
+    const mastery = computeMastery({ graph, cards: cards.list, cardStates, competencies, trainers: trainers.list, trainerBest, now });
+    const sectionOrder = new Map(graph.sections.map((s, i) => [s.id, s.order ?? i]));
+    return {
+      now, graph, graphSource: source, cards, trainers, competencies, cardStates, trainerBest, mastery, sectionOrder,
+      errors: [...gErr, ...cards.errors, ...trainers.errors],
+    };
+  }
+
+  nodeSortKey(snap, n) {
+    const firstDay = Array.isArray(n.days) && n.days.length ? Math.min(...n.days) : 999;
+    return [n.turn ?? 9, firstDay, snap.sectionOrder.get(n.section) ?? 99];
+  }
+
+  sortNodes(snap, nodes) {
+    return [...nodes].sort((a, b) => {
+      const ka = this.nodeSortKey(snap, a);
+      const kb = this.nodeSortKey(snap, b);
+      for (let i = 0; i < ka.length; i++) if (ka[i] !== kb[i]) return ka[i] - kb[i];
+      return 0;
+    });
+  }
+
+  // ── план и день ─────────────────────────────────────────
+  planStart() {
+    const cur = this.content.curriculum().value || {};
+    const profile = this.content.progress('profile', {}) || {};
+    const cand = cur.start_date || profile.started;
+    if (cand && !Number.isNaN(Date.parse(cand))) return { date: startOfLocalDay(new Date(cand)), source: cur.start_date ? 'curriculum.start_date' : 'profile.started' };
+    const first = this.db
+      .prepare(`SELECT MIN(ts) AS ts FROM (SELECT MIN(ts) AS ts FROM review_log UNION ALL SELECT MIN(ts) FROM events UNION ALL SELECT MIN(ts) FROM trainer_attempts UNION ALL SELECT MIN(ts) FROM interview_attempts)`)
+      .get();
+    if (first && first.ts) return { date: startOfLocalDay(new Date(first.ts)), source: 'первая активность' };
+    return { date: startOfLocalDay(this.now()), source: 'сегодня' };
+  }
+
+  dayInfo() {
+    const cur = this.content.curriculum().value || {};
+    const total = Number(cur.days_total) || (Array.isArray(cur.days) && cur.days.length ? Math.max(PLAN_DAYS, cur.days.length) : PLAN_DAYS);
+    const start = this.planStart();
+    const today = startOfLocalDay(this.now());
+    const raw = Math.round((today - start.date) / DAY_MS) + 1;
+    const day = Math.max(1, Math.min(total, raw));
+    const goal = new Date(start.date.getTime() + (total - 1) * DAY_MS);
+    return {
+      day,
+      total,
+      overdue_days: Math.max(0, raw - total),
+      start_date: localDate(start.date),
+      start_source: start.source,
+      goal_date: localDate(goal),
+      days_left: Math.max(0, total - raw + 1),
+      date: localDate(this.now()),
+    };
+  }
+
+  curriculumDay(day) {
+    const cur = this.content.curriculum().value || {};
+    if (!Array.isArray(cur.days)) return null;
+    return cur.days.find((d) => Number(d.day) === day) || cur.days[day - 1] || null;
+  }
+
+  todayNodes(snap, day, curDay) {
+    const byId = new Map(snap.graph.nodes.map((n) => [n.id, n]));
+    let ids = curDay && Array.isArray(curDay.nodes) ? curDay.nodes : null;
+    let nodes = ids
+      ? ids.map((id) => byId.get(id)).filter(Boolean)
+      : snap.graph.nodes.filter((n) => Array.isArray(n.days) && n.days.map(Number).includes(day));
+    return this.sortNodes(snap, nodes);
+  }
+
+  nodeBrief(snap, n) {
+    if (!n) return null;
+    const m = snap.mastery.get(n.id) || {};
+    return {
+      id: n.id,
+      title: n.title,
+      section: n.section,
+      turn: n.turn,
+      skill: n.skill || null,
+      summary: n.summary || null,
+      est_minutes: n.est_minutes || null,
+      interview_freq: n.interview_freq ?? null,
+      status: m.status,
+      mastery: m.mastery,
+    };
+  }
+
+  trainerBrief(snap, t) {
+    if (!t) return null;
+    const best = snap.trainerBest.get(t.id);
+    return { id: t.id, type: t.type, title: t.title, nodes: t.nodes || [], turn: t.turn ?? null, best: best == null ? null : normScore(best) };
+  }
+
+  pickTrainer(snap, todayIds, curDay) {
+    const all = snap.trainers.list;
+    if (curDay && curDay.trainer) {
+      const t = all.find((x) => x.id === curDay.trainer);
+      if (t) return t;
+    }
+    const score = (t) => {
+      const best = normScore(snap.trainerBest.get(t.id));
+      const nodes = t.nodes || [];
+      const locked = nodes.some((id) => snap.mastery.get(id)?.status === 'locked');
+      const hitsToday = nodes.some((id) => todayIds.has(id));
+      if (best != null && best >= MASTERED) return null;
+      return [hitsToday ? 0 : 1, locked ? 1 : 0, best == null ? 0 : 1, t.turn ?? 9, best ?? 0];
+    };
+    const ranked = all
+      .map((t) => ({ t, k: score(t) }))
+      .filter((x) => x.k)
+      .sort((a, b) => {
+        for (let i = 0; i < a.k.length; i++) if (a.k[i] !== b.k[i]) return a.k[i] - b.k[i];
+        return 0;
+      });
+    return ranked.length ? ranked[0].t : null;
+  }
+
+  nextLesson(snap, todayNodes) {
+    const open = (n) => {
+      const s = snap.mastery.get(n.id)?.status;
+      return s === 'available' || s === 'learning';
+    };
+    const fromToday = todayNodes.find(open);
+    if (fromToday) return fromToday;
+    return this.sortNodes(snap, snap.graph.nodes.filter(open))[0] || null;
+  }
+
+  /** Сводка дня: план на 3 ч, повторения, урок, тренажёр, воронка. */
+  today() {
+    const snap = this.snapshot();
+    const info = this.dayInfo();
+    const curDay = this.curriculumDay(info.day);
+    const todayNodes = this.todayNodes(snap, info.day, curDay);
+    const todayIds = new Set(todayNodes.map((n) => n.id));
+    const due = this.due({ limit: 10, snap, todayIds });
+    const trainer = this.pickTrainer(snap, todayIds, curDay);
+    const lesson = this.nextLesson(snap, todayNodes);
+    const funnel = this.funnel();
+    const interview = this.interviewNext({ limit: 2, nodes: todayIds });
+
+    let blocks;
+    if (curDay && Array.isArray(curDay.blocks) && curDay.blocks.length) {
+      blocks = curDay.blocks.map((b) => ({
+        kind: b.kind || 'other',
+        title: b.title || '',
+        minutes: Number(b.minutes ?? b.min ?? 0) || null,
+        node: b.node || null,
+        trainer: b.trainer || null,
+        skill: b.skill || null,
+        note: b.note || null,
+      }));
+    } else {
+      blocks = this.defaultBlocks({ snap, todayNodes, due, trainer, lesson, funnel, interview });
+    }
+    const minutes = blocks.reduce((a, b) => a + (b.minutes || 0), 0);
+    return {
+      ...info,
+      title: curDay?.title || null,
+      goal: curDay?.goal || null,
+      plan: { minutes, blocks },
+      nodes_today: todayNodes.map((n) => this.nodeBrief(snap, n)),
+      review: { due: due.due_count, new: due.new_count, cards: due.cards.map(cardBriefForList) },
+      next_lesson: this.nodeBrief(snap, lesson),
+      trainer_of_day: this.trainerBrief(snap, trainer),
+      interview: interview.questions.map((q) => ({ id: q.id, question: q.question, node: q.node, freq: q.freq })),
+      funnel: {
+        counts: funnel.counts,
+        active: funnel.active,
+        conversions: funnel.conversions,
+        applied_today: funnel.applied_today,
+        daily_target: funnel.daily_target,
+        overdue: funnel.overdue,
+        next_step: funnel.next_step,
+      },
+      progress: this.nodeStatusCounts(snap),
+      warnings: snap.errors,
+    };
+  }
+
+  defaultBlocks({ snap, todayNodes, due, trainer, lesson, funnel, interview }) {
+    const blocks = [];
+    const reviewN = due.due_count + Math.min(due.new_count, 10);
+    blocks.push({
+      kind: 'review',
+      title: reviewN ? `Повторить карточки: ${due.due_count} к повторению, ${Math.min(due.new_count, 10)} новых` : 'Карточек к повторению нет - сразу к уроку',
+      minutes: reviewN ? Math.min(30, Math.max(10, Math.ceil(reviewN * 0.6))) : 0,
+    });
+    const rest = [];
+    if (trainer) rest.push({ kind: 'trainer', title: `Тренажёр: ${trainer.title}`, minutes: 35, trainer: trainer.id, node: (trainer.nodes || [])[0] || null });
+    if (interview.questions.length) rest.push({ kind: 'interview', title: `Собес: ${interview.questions.length} вопроса вслух и разбор`, minutes: 20 });
+    const applyLeft = Math.max(0, funnel.daily_target - funnel.applied_today);
+    rest.push({
+      kind: 'funnel',
+      title: applyLeft ? `Воронка: ${applyLeft} откликов${funnel.overdue.length ? `, ${funnel.overdue.length} просроченных шагов` : ''}` : 'Воронка: цель по откликам на сегодня выполнена, разобрать ответы',
+      minutes: 30,
+    });
+    const used = blocks[0].minutes + rest.reduce((a, b) => a + b.minutes, 0);
+    let left = Math.max(30, DAY_MINUTES - used);
+    const lessonNodes = todayNodes.filter((n) => snap.mastery.get(n.id)?.status !== 'mastered').slice(0, 3);
+    if (!lessonNodes.length && lesson) lessonNodes.push(lesson);
+    const lessonBlocks = [];
+    for (let i = 0; i < lessonNodes.length; i++) {
+      const n = lessonNodes[i];
+      const share = i === lessonNodes.length - 1 ? left : Math.min(left, n.est_minutes || Math.round(left / (lessonNodes.length - i)));
+      left -= share;
+      lessonBlocks.push({ kind: 'lesson', title: `Урок: ${n.title}`, minutes: share, node: n.id, skill: n.skill || null });
+    }
+    if (!lessonBlocks.length) lessonBlocks.push({ kind: 'lesson', title: 'Свободная практика: доучить самый слабый узел', minutes: left });
+    return [...blocks, ...lessonBlocks, ...rest].filter((b) => b.minutes > 0 || b.kind !== 'review');
+  }
+
+  nodeStatusCounts(snap) {
+    const c = { locked: 0, available: 0, learning: 0, mastered: 0, total: 0 };
+    for (const m of snap.mastery.values()) {
+      c[m.status] += 1;
+      c.total += 1;
+    }
+    return c;
+  }
+
+  // ── карточки ────────────────────────────────────────────
+  /** Очередь: просроченные повторения, затем новые карточки (лимит в день). */
+  due({ limit = 50, snap, todayIds } = {}) {
+    snap = snap || this.snapshot();
+    const now = snap.now;
+    if (!todayIds) {
+      const info = this.dayInfo();
+      todayIds = new Set(this.todayNodes(snap, info.day, this.curriculumDay(info.day)).map((n) => n.id));
+    }
+    const dueCards = [];
+    const newCards = [];
+    for (const c of snap.cards.list) {
+      const st = snap.cardStates.get(c.id);
+      if (st && st.last_review) {
+        if (st.due && Date.parse(st.due) <= now.getTime()) dueCards.push({ c, st });
+      } else {
+        const status = c.node ? snap.mastery.get(c.node)?.status : 'available';
+        if (status !== 'locked') newCards.push({ c, st: null });
+      }
+    }
+    dueCards.sort((a, b) => Date.parse(a.st.due) - Date.parse(b.st.due));
+    const nodeById = new Map(snap.graph.nodes.map((n) => [n.id, n]));
+    const order = new Map(this.sortNodes(snap, snap.graph.nodes).map((n, i) => [n.id, i]));
+    newCards.sort((a, b) => {
+      const ta = todayIds.has(a.c.node) ? 0 : 1;
+      const tb = todayIds.has(b.c.node) ? 0 : 1;
+      if (ta !== tb) return ta - tb;
+      return (order.get(a.c.node) ?? 1e6) - (order.get(b.c.node) ?? 1e6);
+    });
+    const dayStart = startOfLocalDay(now).toISOString();
+    const newToday = this.db.prepare('SELECT COUNT(DISTINCT card_id) AS n FROM review_log WHERE state_before = 0 AND ts >= ?').get(dayStart).n;
+    const newBudget = Math.max(0, NEW_CARDS_PER_DAY - newToday);
+    const newAvail = newCards.slice(0, newBudget);
+    const queue = [...dueCards, ...newAvail].slice(0, Math.max(0, Number(limit) || 0));
+    return {
+      due_count: dueCards.length,
+      new_count: newAvail.length,
+      new_total: newCards.length,
+      new_today: newToday,
+      new_limit: NEW_CARDS_PER_DAY,
+      cards: queue.map(({ c, st }) => ({
+        ...publicCard(c),
+        node_title: nodeById.get(c.node)?.title || null,
+        state: st ? stateRow(st, now) : null,
+        intervals: fsrs.preview(st || null, now),
+      })),
+    };
+  }
+
+  review(cardId, rating) {
+    const { byId } = this.content.cards();
+    if (!byId.has(cardId)) throw new UserError(`нет карточки ${cardId}`);
+    const g = Number(rating);
+    if (![1, 2, 3, 4].includes(g)) throw new UserError('оценка 1..4: 1 не вспомнил, 2 трудно, 3 вспомнил, 4 легко');
+    const now = this.now();
+    const prev = this.db.prepare('SELECT * FROM card_state WHERE card_id = ?').get(cardId) || null;
+    const { card, log } = fsrs.review(prev, g, now);
+    tx(this.db, () => {
+      this.db
+        .prepare(
+          `INSERT INTO card_state (card_id, due, stability, difficulty, reps, lapses, state, last_review)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(card_id) DO UPDATE SET due=excluded.due, stability=excluded.stability, difficulty=excluded.difficulty,
+             reps=excluded.reps, lapses=excluded.lapses, state=excluded.state, last_review=excluded.last_review`
+        )
+        .run(cardId, card.due, card.stability, card.difficulty, card.reps, card.lapses, card.state, card.last_review);
+      this.db
+        .prepare(
+          `INSERT INTO review_log (card_id, ts, rating, state_before, elapsed_days, scheduled_days, retrievability, stability, difficulty, due)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .run(cardId, now.toISOString(), g, log.state_before, log.elapsed_days, log.scheduled_days, log.retrievability, card.stability, card.difficulty, card.due);
+    });
+    return { card_id: cardId, rating: g, ...stateRow({ card_id: cardId, ...card }, now) };
+  }
+
+  cardsList({ node } = {}) {
+    const snap = this.snapshot();
+    const list = snap.cards.list.filter((c) => !node || c.node === node);
+    return {
+      count: list.length,
+      cards: list.map((c) => ({ ...publicCard(c), state: snap.cardStates.has(c.id) ? stateRow(snap.cardStates.get(c.id), snap.now) : null })),
+      errors: snap.cards.errors,
+    };
+  }
+
+  /** Добавить/обновить карточки в learning/cards/custom.json. */
+  cardsAdd(input) {
+    const arr = Array.isArray(input) ? input : input && Array.isArray(input.cards) ? input.cards : [input];
+    const { byId } = this.content.cards();
+    const file = path.join(this.dir, 'learning', 'cards', 'custom.json');
+    const existing = readJsonSafe(file, []).value;
+    const custom = Array.isArray(existing) ? existing : [];
+    const idx = new Map(custom.map((c, i) => [c.id, i]));
+    const graphIds = new Set(this.content.graph().graph.nodes.map((n) => n.id));
+    const added = [];
+    const updated = [];
+    const errors = [];
+    const warnings = [];
+    for (const c of arr) {
+      const err = validateCard(c);
+      if (err) {
+        errors.push({ id: c && c.id, error: err });
+        continue;
+      }
+      const owner = byId.get(c.id);
+      if (owner && owner._file !== 'custom.json') {
+        errors.push({ id: c.id, error: `id уже занят в ${owner._file}` });
+        continue;
+      }
+      if (c.node && graphIds.size && !graphIds.has(c.node)) warnings.push({ id: c.id, warning: `узла ${c.node} нет в графе` });
+      const clean = { ...c, type: c.type || 'qa' };
+      delete clean._file;
+      if (idx.has(c.id)) {
+        custom[idx.get(c.id)] = clean;
+        updated.push(c.id);
+      } else {
+        idx.set(c.id, custom.length);
+        custom.push(clean);
+        added.push(c.id);
+      }
+    }
+    if (added.length || updated.length) writeJsonAtomic(file, custom);
+    if (added.length || updated.length) this.event('cards.add', { added, updated });
+    return { file: path.relative(this.dir, file), added, updated, errors, warnings };
+  }
+
+  // ── узлы и граф ─────────────────────────────────────────
+  graphState() {
+    const snap = this.snapshot();
+    return {
+      source: snap.graphSource,
+      sections: snap.graph.sections,
+      nodes: snap.graph.nodes.map((n) => {
+        const m = snap.mastery.get(n.id);
+        return { ...n, mastery: m.mastery, status: m.status, blocked_by: m.blocked_by, cards: m.cards, trainers: m.trainers };
+      }),
+      edges: snap.graph.edges,
+      counts: this.nodeStatusCounts(snap),
+      thresholds: { mastered: MASTERED, unlock: require('./mastery').UNLOCK },
+      errors: snap.errors,
+    };
+  }
+
+  node(id) {
+    const snap = this.snapshot();
+    const n = snap.graph.nodes.find((x) => x.id === id);
+    if (!n) throw new UserError(`нет узла ${id}`);
+    const m = snap.mastery.get(id);
+    const cards = snap.cards.list.filter((c) => c.node === id);
+    const trainers = snap.trainers.list.filter((t) => (t.nodes || []).includes(id));
+    const attempts = trainers.length
+      ? this.db
+          .prepare(`SELECT * FROM trainer_attempts WHERE trainer_id IN (${trainers.map(() => '?').join(',')}) ORDER BY ts DESC LIMIT 50`)
+          .all(...trainers.map((t) => t.id))
+          .map(attemptRow)
+      : [];
+    const bank = this.content.interviewBank().list.filter((q) => q.node === id);
+    const titles = new Map(snap.graph.nodes.map((x) => [x.id, x.title]));
+    const related = snap.graph.edges
+      .filter((e) => e.from === id || e.to === id)
+      .map((e) => ({ ...e, title: titles.get(e.from === id ? e.to : e.from) || null }));
+    return {
+      ...n,
+      mastery: m.mastery,
+      status: m.status,
+      status_title: STATUS_TITLES[m.status],
+      components: m.components,
+      prereqs: m.prereqs.map((p) => ({ id: p, title: titles.get(p), mastery: snap.mastery.get(p).mastery })),
+      blocked_by: m.blocked_by,
+      competencies: m.competencies,
+      edges: related,
+      cards: cards.map((c) => ({ ...publicCard(c), state: snap.cardStates.has(c.id) ? stateRow(snap.cardStates.get(c.id), snap.now) : null })),
+      trainers: trainers.map((t) => this.trainerBrief(snap, t)),
+      attempts,
+      interview_questions: bank.map((q) => ({ id: q.id, question: q.question, freq: q.freq, level: q.level })),
+    };
+  }
+
+  // ── тренажёры ───────────────────────────────────────────
+  trainersList() {
+    const snap = this.snapshot();
+    return { trainers: snap.trainers.list.map((t) => ({ ...this.trainerBrief(snap, t), attempts: this.db.prepare('SELECT COUNT(*) AS n FROM trainer_attempts WHERE trainer_id = ?').get(t.id).n })), errors: snap.trainers.errors };
+  }
+
+  trainer(id) {
+    const t = this.content.trainers().list.find((x) => x.id === id);
+    if (!t) throw new UserError(`нет тренажёра ${id}`);
+    const { _file, ...rest } = t;
+    return { ...rest, file: `trainers/${_file}`, attempts: this.attempts({ trainer: id }).attempts };
+  }
+
+  attempts({ trainer, limit = 100 } = {}) {
+    const rows = trainer
+      ? this.db.prepare('SELECT * FROM trainer_attempts WHERE trainer_id = ? ORDER BY ts DESC, id DESC LIMIT ?').all(trainer, Number(limit))
+      : this.db.prepare('SELECT * FROM trainer_attempts ORDER BY ts DESC, id DESC LIMIT ?').all(Number(limit));
+    return { attempts: rows.map(attemptRow) };
+  }
+
+  /** result: {score 0..1|0..100, submission?, ...прочее - в result}. */
+  attemptAdd(trainerId, result) {
+    if (!trainerId) throw new UserError('нужен trainer_id');
+    if (!result || typeof result !== 'object') throw new UserError('result - JSON-объект: {"score":0.8, ...}');
+    const known = this.content.trainers().list.some((t) => t.id === trainerId);
+    const { submission, score, ...rest } = result;
+    const s = normScore(score);
+    const ts = this.now().toISOString();
+    const r = this.db
+      .prepare('INSERT INTO trainer_attempts (trainer_id, ts, submission, result, score) VALUES (?, ?, ?, ?, ?)')
+      .run(trainerId, ts, json(submission ?? null), json(Object.keys(rest).length ? rest : null), s);
+    return { id: Number(r.lastInsertRowid), trainer_id: trainerId, ts, score: s, known_trainer: known };
+  }
+
+  // ── воронка ─────────────────────────────────────────────
+  trackerList({ stage } = {}) {
+    const rows = stage
+      ? this.db.prepare('SELECT * FROM tracker WHERE stage = ? ORDER BY stage_ts DESC, id DESC').all(stage)
+      : this.db.prepare('SELECT * FROM tracker ORDER BY stage_ts DESC, id DESC').all();
+    return { stages: STAGES.map((s) => ({ id: s, title: STAGE_TITLES[s] })), items: rows.map(trackerRow), funnel: this.funnel() };
+  }
+
+  trackerAdd(obj) {
+    if (!obj || typeof obj !== 'object') throw new UserError('нужен JSON: {"company":"...","role":"...","source":"hh"}');
+    if (!obj.company || !String(obj.company).trim()) throw new UserError('company обязателен');
+    const stage = obj.stage || 'found';
+    if (!STAGES.includes(stage)) throw new UserError(`stage - одно из: ${STAGES.join(', ')}`);
+    const ts = this.now().toISOString();
+    const r = this.db
+      .prepare(
+        `INSERT INTO tracker (company, role, source, stage, stage_ts, salary_from, salary_to, notes, next_action, next_date, created_ts, url, max_stage)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        String(obj.company).trim(), obj.role ?? null, obj.source ?? null, stage, ts,
+        numOrNull(obj.salary_from), numOrNull(obj.salary_to), obj.notes ?? null, obj.next_action ?? null, obj.next_date ?? null,
+        ts, obj.url ?? null, stage === 'rejected' ? 'found' : stage
+      );
+    const id = Number(r.lastInsertRowid);
+    this.event('tracker.add', { id, stage });
+    return trackerRow(this.db.prepare('SELECT * FROM tracker WHERE id = ?').get(id));
+  }
+
+  trackerMove(id, stage) {
+    if (!STAGES.includes(stage)) throw new UserError(`stage - одно из: ${STAGES.join(', ')}`);
+    const row = this.db.prepare('SELECT * FROM tracker WHERE id = ?').get(Number(id));
+    if (!row) throw new UserError(`нет записи ${id} в воронке`);
+    const ts = this.now().toISOString();
+    let max = row.max_stage || row.stage;
+    if (stage !== 'rejected' && stageIndex(stage) > stageIndex(max)) max = stage;
+    this.db.prepare('UPDATE tracker SET stage = ?, stage_ts = ?, max_stage = ? WHERE id = ?').run(stage, ts, max, row.id);
+    this.event('tracker.move', { id: row.id, from: row.stage, to: stage });
+    return trackerRow(this.db.prepare('SELECT * FROM tracker WHERE id = ?').get(row.id));
+  }
+
+  trackerUpdate(id, patch) {
+    const row = this.db.prepare('SELECT * FROM tracker WHERE id = ?').get(Number(id));
+    if (!row) throw new UserError(`нет записи ${id} в воронке`);
+    const fields = ['company', 'role', 'source', 'salary_from', 'salary_to', 'notes', 'next_action', 'next_date', 'url'];
+    const sets = [];
+    const vals = [];
+    for (const f of fields) {
+      if (patch && Object.prototype.hasOwnProperty.call(patch, f)) {
+        sets.push(`${f} = ?`);
+        vals.push(f.startsWith('salary') ? numOrNull(patch[f]) : patch[f] === '' ? null : patch[f]);
+      }
+    }
+    if (sets.length) this.db.prepare(`UPDATE tracker SET ${sets.join(', ')} WHERE id = ?`).run(...vals, row.id);
+    if (patch && patch.stage && patch.stage !== row.stage) return this.trackerMove(row.id, patch.stage);
+    return trackerRow(this.db.prepare('SELECT * FROM tracker WHERE id = ?').get(row.id));
+  }
+
+  trackerRemove(id) {
+    const r = this.db.prepare('DELETE FROM tracker WHERE id = ?').run(Number(id));
+    if (!r.changes) throw new UserError(`нет записи ${id} в воронке`);
+    this.event('tracker.remove', { id: Number(id) });
+    return { removed: Number(id) };
+  }
+
+  funnel() {
+    const rows = this.db.prepare('SELECT * FROM tracker').all();
+    const counts = Object.fromEntries(STAGES.map((s) => [s, 0]));
+    const reached = Object.fromEntries(STAGES.filter((s) => s !== 'rejected').map((s) => [s, 0]));
+    for (const r of rows) {
+      counts[r.stage] = (counts[r.stage] || 0) + 1;
+      const max = stageIndex(r.max_stage || r.stage);
+      for (const s of Object.keys(reached)) if (stageIndex(s) <= max) reached[s] += 1;
+    }
+    const pairs = [['applied', 'hr'], ['hr', 'tech'], ['tech', 'final'], ['final', 'offer']];
+    const conversions = pairs.map(([a, b]) => ({
+      from: a,
+      to: b,
+      title: `${STAGE_TITLES[a]} -> ${STAGE_TITLES[b]}`,
+      from_n: reached[a],
+      to_n: reached[b],
+      rate: reached[a] ? Math.round((reached[b] / reached[a]) * 1000) / 1000 : null,
+    }));
+    const now = this.now();
+    const today = localDate(now);
+    const dayStart = startOfLocalDay(now).toISOString();
+    const appliedToday = this.db
+      .prepare(`SELECT COUNT(*) AS n FROM events WHERE kind IN ('tracker.move','tracker.add') AND ts >= ? AND json_extract(payload, '$.' || CASE kind WHEN 'tracker.move' THEN 'to' ELSE 'stage' END) = 'applied'`)
+      .get(dayStart).n;
+    const weekAgo = new Date(now.getTime() - 7 * DAY_MS).toISOString();
+    const appliedWeek = this.db
+      .prepare(`SELECT COUNT(*) AS n FROM events WHERE kind IN ('tracker.move','tracker.add') AND ts >= ? AND json_extract(payload, '$.' || CASE kind WHEN 'tracker.move' THEN 'to' ELSE 'stage' END) = 'applied'`)
+      .get(weekAgo).n;
+    const overdue = rows
+      .filter((r) => r.next_date && r.next_date <= today && !['offer', 'rejected'].includes(r.stage))
+      .map((r) => ({ id: r.id, company: r.company, next_action: r.next_action, next_date: r.next_date, stage: r.stage }));
+    const cur = this.content.curriculum().value || {};
+    const dailyTarget = Number(cur.funnel?.daily_applications) || DEFAULT_DAILY_APPLICATIONS;
+    const active = rows.filter((r) => !['offer', 'rejected', 'found'].includes(r.stage)).length;
+    let next_step;
+    if (counts.offer > 0) next_step = 'Есть оффер: сравнить условия и ответить в срок';
+    else if (overdue.length) next_step = `Закрыть просроченный шаг: ${overdue[0].company} - ${overdue[0].next_action || 'следующий шаг'}`;
+    else if (appliedToday < dailyTarget) next_step = `Отправить ещё ${dailyTarget - appliedToday} откликов${counts.found ? ` (в «Найдено» ждут ${counts.found})` : ''}`;
+    else if (counts.tech + counts.final > 0) next_step = 'Готовиться к тех-собесу: 2 вопроса из банка по темам вакансии';
+    else next_step = 'Цель по откликам выполнена: найти 5 новых вакансий на завтра';
+    return {
+      counts,
+      reached,
+      conversions,
+      total: rows.length,
+      active,
+      applied_today: appliedToday,
+      applied_week: appliedWeek,
+      daily_target: dailyTarget,
+      overdue,
+      next_step,
+      stages: STAGES.map((s) => ({ id: s, title: STAGE_TITLES[s] })),
+    };
+  }
+
+  // ── собес ───────────────────────────────────────────────
+  interviewStats() {
+    const m = new Map();
+    for (const r of this.db
+      .prepare(
+        `SELECT question_id, COUNT(*) AS n, MAX(ts) AS last_ts,
+          (SELECT grade FROM interview_attempts i2 WHERE i2.question_id = i1.question_id ORDER BY ts DESC, id DESC LIMIT 1) AS last_grade
+         FROM interview_attempts i1 GROUP BY question_id`
+      )
+      .all())
+      m.set(r.question_id, r);
+    return m;
+  }
+
+  interviewList({ track, node, level } = {}) {
+    const bank = this.content.interviewBank();
+    const stats = this.interviewStats();
+    const list = bank.list
+      .filter((q) => (!track || (q.tracks || []).includes(track)) && (!node || q.node === node) && (!level || q.level === level))
+      .map((q) => {
+        const s = stats.get(q.id);
+        return { ...q, attempts: s ? s.n : 0, last_grade: s ? s.last_grade : null, last_ts: s ? s.last_ts : null };
+      })
+      .sort((a, b) => (b.freq || 0) - (a.freq || 0));
+    return { count: list.length, questions: list, errors: bank.errors };
+  }
+
+  interviewNext({ track, node, nodes, limit = 1 } = {}) {
+    const now = this.now().getTime();
+    const { questions } = this.interviewList({ track, node });
+    const maxFreq = Math.max(1, ...questions.map((q) => q.freq || 0));
+    const scored = questions.map((q) => {
+      const f = (q.freq || 0) / maxFreq;
+      let need;
+      if (!q.attempts) need = 1;
+      else {
+        const days = (now - Date.parse(q.last_ts)) / DAY_MS;
+        const g = q.last_grade || 1;
+        need = ((4 - g) / 3) * 0.8 + Math.min(1, days / (g * 4)) * 0.2;
+        if (g >= 3 && days < 3) need *= 0.2;
+      }
+      const boost = nodes && nodes.has(q.node) ? 0.25 : 0;
+      return { q, p: f * 0.5 + need * 0.5 + boost };
+    });
+    scored.sort((a, b) => b.p - a.p);
+    return { questions: scored.slice(0, Math.max(1, Number(limit) || 1)).map((x) => ({ ...x.q, priority: Math.round(x.p * 1000) / 1000 })) };
+  }
+
+  interviewShow(id) {
+    const q = this.content.interviewBank().list.find((x) => x.id === id);
+    if (!q) throw new UserError(`нет вопроса ${id}`);
+    const attempts = this.db.prepare('SELECT * FROM interview_attempts WHERE question_id = ? ORDER BY ts DESC, id DESC').all(id);
+    return { ...q, attempts };
+  }
+
+  interviewGrade(id, grade, feedback, answer) {
+    const g = Number(grade);
+    if (![1, 2, 3, 4].includes(g)) throw new UserError('оценка 1..4');
+    const known = this.content.interviewBank().list.some((q) => q.id === id);
+    if (!known) throw new UserError(`нет вопроса ${id} в learning/interview-bank.json`);
+    const ts = this.now().toISOString();
+    const r = this.db
+      .prepare('INSERT INTO interview_attempts (question_id, ts, answer_text, grade, feedback) VALUES (?, ?, ?, ?, ?)')
+      .run(id, ts, answer ?? null, g, feedback ?? null);
+    return { id: Number(r.lastInsertRowid), question_id: id, ts, grade: g, feedback: feedback ?? null };
+  }
+
+  // ── события и прогресс ──────────────────────────────────
+  event(kind, payload) {
+    if (!kind) throw new UserError('нужен kind');
+    const ts = this.now().toISOString();
+    const r = this.db.prepare('INSERT INTO events (ts, kind, payload) VALUES (?, ?, ?)').run(ts, String(kind), json(payload ?? null));
+    return { id: Number(r.lastInsertRowid), ts, kind };
+  }
+
+  events({ kind, limit = 50 } = {}) {
+    const rows = kind
+      ? this.db.prepare('SELECT * FROM events WHERE kind = ? ORDER BY id DESC LIMIT ?').all(kind, Number(limit))
+      : this.db.prepare('SELECT * FROM events ORDER BY id DESC LIMIT ?').all(Number(limit));
+    return { events: rows.map((r) => ({ ...r, payload: unjson(r.payload) })) };
+  }
+
+  progress() {
+    const snap = this.snapshot();
+    const now = snap.now;
+    const compNodes = new Map();
+    for (const n of snap.graph.nodes) for (const k of n.competencies || []) {
+      if (!compNodes.has(k)) compNodes.set(k, []);
+      compNodes.get(k).push({ id: n.id, title: n.title });
+    }
+    const competencies = Object.entries(snap.competencies)
+      .map(([id, v]) => ({ id, title: v.title || null, p_known: v.p_known, observations: v.observations || 0, nodes: compNodes.get(id) || [] }))
+      .sort((a, b) => a.p_known - b.p_known);
+    const days = [];
+    const start = startOfLocalDay(now);
+    for (let i = 13; i >= 0; i--) {
+      const d = new Date(start.getTime() - i * DAY_MS);
+      const e = new Date(d.getTime() + DAY_MS);
+      const r = this.db.prepare('SELECT COUNT(*) AS n, SUM(rating > 1) AS ok FROM review_log WHERE ts >= ? AND ts < ?').get(d.toISOString(), e.toISOString());
+      days.push({ date: localDate(d), reviews: r.n, recalled: r.ok || 0 });
+    }
+    const totals = this.db.prepare('SELECT COUNT(*) AS n, SUM(rating > 1) AS ok FROM review_log').get();
+    const week = days.slice(-7);
+    const wn = week.reduce((a, d) => a + d.reviews, 0);
+    const wok = week.reduce((a, d) => a + d.recalled, 0);
+    const reflection = this.content.progress('reflection_log', { entries: [] }) || {};
+    const mistakes = this.content.progress('mistakes_log', { entries: [] }) || {};
+    const sections = snap.graph.sections
+      .map((s) => {
+        const ns = snap.graph.nodes.filter((n) => n.section === s.id);
+        const ms = ns.map((n) => snap.mastery.get(n.id));
+        return {
+          id: s.id,
+          title: s.title,
+          order: s.order,
+          nodes: ns.length,
+          mastered: ms.filter((m) => m.status === 'mastered').length,
+          mastery: ms.length ? Math.round((ms.reduce((a, m) => a + m.mastery, 0) / ms.length) * 1000) / 1000 : 0,
+        };
+      })
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const trainerTotals = this.db.prepare('SELECT COUNT(*) AS n, AVG(score) AS avg FROM trainer_attempts').get();
+    const interviewTotals = this.db.prepare('SELECT COUNT(*) AS n, AVG(grade) AS avg FROM interview_attempts').get();
+    return {
+      ...this.dayInfo(),
+      nodes: this.nodeStatusCounts(snap),
+      sections,
+      competencies,
+      reviews: { days, total: totals.n, recall_rate_7d: wn ? Math.round((wok / wn) * 1000) / 1000 : null, cards_total: snap.cards.list.length, cards_seen: snap.cardStates.size },
+      trainers: { attempts: trainerTotals.n, avg_score: trainerTotals.avg },
+      interview: { attempts: interviewTotals.n, avg_grade: interviewTotals.avg },
+      reflection: (Array.isArray(reflection.entries) ? reflection.entries : []).slice(-20).reverse(),
+      mistakes: (Array.isArray(mistakes.entries) ? mistakes.entries : []).slice(-20).reverse(),
+      profile: pick(this.content.progress('profile', {}) || {}, ['name', 'goal', 'level', 'streak_current', 'streak_best', 'xp', 'level_title', 'last_session']),
+    };
+  }
+
+  health() {
+    const snap = this.snapshot();
+    const bank = this.content.interviewBank();
+    const cur = this.content.curriculum();
+    return {
+      dir: this.dir,
+      graph_source: snap.graphSource,
+      counts: {
+        nodes: snap.graph.nodes.length,
+        edges: snap.graph.edges.length,
+        cards: snap.cards.list.length,
+        trainers: snap.trainers.list.length,
+        interview_questions: bank.list.length,
+        curriculum_days: Array.isArray(cur.value?.days) ? cur.value.days.length : 0,
+      },
+      errors: [...snap.errors, ...bank.errors, ...cur.errors],
+    };
+  }
+}
+
+// ── helpers ───────────────────────────────────────────────
+function pick(o, keys) {
+  const out = {};
+  for (const k of keys) if (o[k] !== undefined) out[k] = o[k];
+  return out;
+}
+
+function numOrNull(v) {
+  if (v === '' || v == null) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n) : null;
+}
+
+function publicCard(c) {
+  const { _file, ...rest } = c;
+  return { ...rest, file: _file };
+}
+
+function cardBriefForList(c) {
+  return { id: c.id, node: c.node, type: c.type, front: c.front, state: c.state ? c.state.state_name : 'new' };
+}
+
+const STATE_NAMES = ['new', 'learning', 'review', 'relearning'];
+function stateRow(st, now) {
+  return {
+    state: st.state,
+    state_name: STATE_NAMES[st.state] || 'new',
+    due: st.due,
+    stability: st.stability != null ? Math.round(st.stability * 100) / 100 : null,
+    difficulty: st.difficulty != null ? Math.round(st.difficulty * 100) / 100 : null,
+    reps: st.reps,
+    lapses: st.lapses,
+    last_review: st.last_review,
+    retrievability: Math.round(fsrs.cardRetrievability(st, now) * 1000) / 1000,
+  };
+}
+
+function attemptRow(r) {
+  return { ...r, submission: unjson(r.submission), result: unjson(r.result) };
+}
+
+function trackerRow(r) {
+  return { ...r, stage_title: STAGE_TITLES[r.stage] || r.stage };
+}
+
+function validateCard(c) {
+  if (!c || typeof c !== 'object') return 'карточка - объект';
+  if (!c.id || typeof c.id !== 'string') return 'нужен id (строка)';
+  const type = c.type || 'qa';
+  if (!CARD_TYPES.has(type)) return `type - qa, choice или cloze`;
+  if (!c.front || typeof c.front !== 'string') return 'нужен front';
+  if (type === 'qa' && !c.back) return 'qa: нужен back';
+  if (type === 'choice') {
+    if (!Array.isArray(c.choices) || c.choices.length < 2) return 'choice: нужно 2+ choices';
+    if (!Number.isInteger(c.answer) || c.answer < 0 || c.answer >= c.choices.length) return 'choice: answer - индекс в choices';
+  }
+  if (type === 'cloze' && !/\{\{c\d+::.+?\}\}/.test(c.front)) return 'cloze: в front нужен пропуск {{c1::ответ}}';
+  return null;
+}
+
+// ── CLI ───────────────────────────────────────────────────
+const HELP = {
+  usage: 'recall state <команда> [аргументы]',
+  commands: {
+    today: 'день плана, план на 3 ч, повторения, следующий урок, тренажёр дня, воронка',
+    'due [--limit N]': 'очередь карточек к повторению',
+    'review <card_id> <1-4>': 'оценить карточку: 1 не вспомнил, 2 трудно, 3 вспомнил, 4 легко',
+    'cards [--node id]': 'список карточек с состоянием',
+    'cards add <json-file|json>': 'добавить карточки в learning/cards/custom.json',
+    graph: 'граф с освоением и статусами узлов',
+    'node <id>': 'узел: освоение, карточки, тренажёры, попытки',
+    trainers: 'список тренажёров',
+    'trainer <id>': 'тренажёр целиком с попытками',
+    'attempts [--trainer id] [--limit N]': 'попытки тренажёров',
+    'attempt add <trainer_id> <result-json>': 'записать попытку: {"score":0.8,"submission":{...},...}',
+    'tracker list [--stage s]': 'воронка откликов',
+    'tracker add <json>': 'добавить вакансию: {"company","role","source","stage","url","salary_from","salary_to","next_action","next_date"}',
+    'tracker move <id> <stage>': `сменить стадию: ${STAGES.join('|')}`,
+    'tracker update <id> <json>': 'поправить поля записи',
+    'tracker remove <id>': 'удалить запись',
+    'interview next [--track t] [--node id] [--limit N]': 'следующий вопрос собеса',
+    'interview list [--track t] [--node id]': 'банк вопросов по частоте с попытками',
+    'interview show <id>': 'вопрос с планом ответа и попытками',
+    'interview grade <id> <1-4> [feedback] [--answer текст]': 'записать самооценку или оценку наставника',
+    'event <kind> [json]': 'записать событие',
+    'events [--kind k] [--limit N]': 'последние события',
+    progress: 'компетенции, повторения, рефлексия, ошибки',
+    health: 'что найдено в обучалке и ошибки разбора',
+  },
+};
+
+function parseArgs(argv) {
+  const args = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      if (eq > 0) args[a.slice(2, eq)] = a.slice(eq + 1);
+      else {
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith('--')) {
+          args[a.slice(2)] = next;
+          i++;
+        } else args[a.slice(2)] = true;
+      }
+    } else args._.push(a);
+  }
+  return args;
+}
+
+function need(v, msg) {
+  if (v === undefined || v === null || v === '') throw new UserError(msg);
+  return v;
+}
+
+function dispatch(r, argv, cwd) {
+  const a = parseArgs(argv);
+  const [cmd, sub, x, y, z] = a._;
+  switch (cmd) {
+    case undefined:
+    case 'help':
+      return HELP;
+    case 'today':
+      return r.today();
+    case 'due':
+      return r.due({ limit: a.limit ?? 50 });
+    case 'review':
+      return r.review(need(sub, 'review <card_id> <1-4>'), need(x, 'review <card_id> <1-4>'));
+    case 'cards':
+      if (sub === 'add') return r.cardsAdd(parseJsonArg(need(x, 'cards add <json-file>'), cwd));
+      if (sub === 'list' || sub === undefined) return r.cardsList({ node: a.node });
+      throw new UserError(`неизвестно: cards ${sub}`);
+    case 'graph':
+      return r.graphState();
+    case 'node':
+      return r.node(need(sub, 'node <id>'));
+    case 'trainers':
+      return r.trainersList();
+    case 'trainer':
+      return r.trainer(need(sub, 'trainer <id>'));
+    case 'attempts':
+      return r.attempts({ trainer: a.trainer, limit: a.limit ?? 100 });
+    case 'attempt':
+      if (sub !== 'add') throw new UserError('attempt add <trainer_id> <result-json>');
+      return r.attemptAdd(need(x, 'нужен trainer_id'), parseJsonArg(need(y, 'нужен result-json'), cwd));
+    case 'tracker':
+      switch (sub || 'list') {
+        case 'list':
+          return r.trackerList({ stage: a.stage });
+        case 'add':
+          return r.trackerAdd(parseJsonArg(need(x, 'tracker add <json>'), cwd));
+        case 'move':
+          return r.trackerMove(need(x, 'tracker move <id> <stage>'), need(y, 'tracker move <id> <stage>'));
+        case 'update':
+          return r.trackerUpdate(need(x, 'tracker update <id> <json>'), parseJsonArg(need(y, 'tracker update <id> <json>'), cwd));
+        case 'remove':
+          return r.trackerRemove(need(x, 'tracker remove <id>'));
+        default:
+          throw new UserError(`неизвестно: tracker ${sub}`);
+      }
+    case 'interview':
+      switch (sub || 'next') {
+        case 'next':
+          return r.interviewNext({ track: a.track, node: a.node, limit: a.limit ?? 1 });
+        case 'list':
+          return r.interviewList({ track: a.track, node: a.node, level: a.level });
+        case 'show':
+          return r.interviewShow(need(x, 'interview show <id>'));
+        case 'grade':
+          return r.interviewGrade(need(x, 'interview grade <id> <1-4>'), need(y, 'interview grade <id> <1-4>'), z ?? a.feedback, a.answer);
+        default:
+          throw new UserError(`неизвестно: interview ${sub}`);
+      }
+    case 'event':
+      return r.event(need(sub, 'event <kind> [json]'), x ? parseJsonArg(x, cwd) : null);
+    case 'events':
+      return r.events({ kind: a.kind, limit: a.limit ?? 50 });
+    case 'progress':
+      return r.progress();
+    case 'health':
+      return r.health();
+    default:
+      throw new UserError(`неизвестная команда: ${cmd}. Список: recall state help`);
+  }
+}
+
+/**
+ * CLI для агентов. Печатает JSON, возвращает код выхода.
+ * @param {string[]} argv
+ * @param {{dir?: string, now?: () => Date, stdout?: {write(s:string):void}, cwd?: string}} [opts]
+ */
+function cli(argv, opts = {}) {
+  const out = opts.stdout || process.stdout;
+  const dir = opts.dir || process.cwd();
+  let r;
+  try {
+    r = new Recall(dir, { now: opts.now });
+    const result = dispatch(r, argv, opts.cwd || process.cwd());
+    out.write(JSON.stringify(result, null, 2) + '\n');
+    return 0;
+  } catch (e) {
+    const user = e instanceof UserError || e instanceof SyntaxError || e.code === 'ENOENT';
+    out.write(JSON.stringify({ error: e.message, ...(user ? {} : { stack: String(e.stack).split('\n').slice(0, 4) }) }, null, 2) + '\n');
+    return user ? 2 : 1;
+  } finally {
+    if (r) r.close();
+  }
+}
+
+module.exports = { Recall, cli, dispatch, parseArgs, UserError, STAGES, STAGE_TITLES, STATUS_TITLES, validateCard, HELP };
+
+if (require.main === module) {
+  const a = parseArgs(process.argv.slice(2));
+  process.exitCode = cli(process.argv.slice(2).filter((x, i, arr) => !(x === '--dir' || arr[i - 1] === '--dir')), { dir: a.dir || process.cwd() });
+}

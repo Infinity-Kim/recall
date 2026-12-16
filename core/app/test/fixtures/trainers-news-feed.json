@@ -1,0 +1,39 @@
+{
+  "id": "fund-news-feed",
+  "type": "schema",
+  "title": "Лента новостей: кэш и реплики",
+  "nodes": ["cache.basics", "db.replication"],
+  "turn": 1,
+  "brief": "Лента постов: 30 000 чтений и 1 000 публикаций в секунду в пике. Читают в 30 раз чаще, чем пишут. p99 чтения - до 150 мс. Падение одной ноды БД или балансировщика не должно ронять ленту.",
+  "requirements": {"rps_read": 30000, "rps_write": 1000, "data_gb": 2000, "p99_ms": 150, "availability": "99.95"},
+  "palette": ["client", "cdn", "lb", "service", "cache", "db_primary", "db_replica"],
+  "rules": [
+    {"id": "r1", "kind": "requires_component", "params": {"type": "cache"}, "message": "чтение 30:1 без кэша упрётся в БД", "hint": "что дешевле: 6 реплик или один Redis?"},
+    {"id": "r2", "kind": "read_from_cache_first", "params": {}, "message": "чтение должно сначала идти в кэш", "hint": "сервис сначала спрашивает кэш, на промахе - базу"},
+    {"id": "r3", "kind": "requires_component", "params": {"type": "db_replica", "min": 2}, "message": "промахи кэша и падение реплики: нужно 2 реплики", "hint": "если одна реплика упадёт, выдержит ли вторая все промахи?"},
+    {"id": "r4", "kind": "writes_to_primary", "params": {}, "message": "публикации пишутся только в primary", "hint": "почему реплика не принимает запись?"},
+    {"id": "r5", "kind": "no_spof", "params": {"type": "lb"}, "message": "балансировщик - единая точка отказа", "hint": "поставь 2 экземпляра"},
+    {"id": "r6", "kind": "no_spof", "params": {"type": "db_primary"}, "message": "primary без реплики - потеря данных при падении", "hint": "соедини primary с репликой: так идёт репликация"},
+    {"id": "r7", "kind": "capacity", "params": {}, "message": "узел не выдержит пик", "hint": "посчитай: 30 000 / ёмкость экземпляра = сколько экземпляров"},
+    {"id": "r8", "kind": "latency", "params": {"p99_ms": 150}, "message": "p99 чтения выше 150 мс", "hint": "при загрузке выше 70 % задержка растёт резко - добавь запас"}
+  ],
+  "reference": {
+    "nodes": [
+      {"id": "c", "type": "client"},
+      {"id": "lb", "type": "lb", "instances": 2},
+      {"id": "s", "type": "service", "instances": 24},
+      {"id": "k", "type": "cache", "instances": 2},
+      {"id": "p", "type": "db_primary"},
+      {"id": "r", "type": "db_replica", "instances": 2}
+    ],
+    "edges": [
+      {"from": "c", "to": "lb", "protocol": "http"},
+      {"from": "lb", "to": "s", "protocol": "http"},
+      {"from": "s", "to": "k", "protocol": "redis"},
+      {"from": "s", "to": "r", "protocol": "sql"},
+      {"from": "s", "to": "p", "protocol": "sql"},
+      {"from": "p", "to": "r", "protocol": "sql"}
+    ]
+  },
+  "debrief": "Кэш с hit-ratio 0,9 снимает 27 000 из 30 000 чтений, до реплик доходит 3 000. Каждая реплика ещё применяет все 1 000 записей primary - это скрытая нагрузка репликации. Сервис держи на 60-70 % загрузки: при 90 % очередь растит p99 в 10 раз. Цена решения - устаревшие данные: кэш и lag реплики показывают пост с задержкой, поэтому автору после публикации читай из primary (read-your-writes)."
+}
