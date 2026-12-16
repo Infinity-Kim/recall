@@ -176,3 +176,10 @@
 .qz-okmark { color: var(--good); font-weight: 700; }
 .qz-right { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
 .qz-item.off { border-color: var(--warn); background: var(--warn-soft, var(--surface-2)); }
+
+/* узкий экран: палитра сеткой в 2 колонки над холстом */
+@media (max-width: 640px) {
+  .se { grid-template-columns: minmax(0, 1fr); }
+  .se-palette { display: grid; grid-template-columns: 1fr 1fr; max-height: 240px; }
+  .se-palette > :not(.se-pal) { grid-column: 1 / -1; }
+}

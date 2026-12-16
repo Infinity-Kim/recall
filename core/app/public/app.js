@@ -103,6 +103,9 @@ function renderTabs() {
       h('button', { class: 'tab', type: 'button', role: 'tab', 'aria-selected': String(m.id === id), onclick: () => go(m.id) }, m.title)
     );
   }
+  // на узком экране вкладки прокручиваются: держим активную в поле зрения
+  const active = tabsEl.querySelector('[aria-selected="true"]');
+  if (active && tabsEl.scrollWidth > tabsEl.clientWidth) tabsEl.scrollLeft = Math.max(0, active.offsetLeft - tabsEl.offsetLeft - 24);
 }
 
 function route() {
@@ -121,6 +124,8 @@ function route() {
       console.error(e);
     }
   }
+  // диалог прошлой вкладки (например, «Новая вакансия») не должен пережить переход
+  document.querySelectorAll('dialog[open]').forEach((d) => d.close());
   clear(view);
   const el = h('div', { class: `tab-view tab-${mod.id}` });
   view.append(el);
@@ -224,7 +229,7 @@ function simpleTab(el, load, render, { keepOnOwn = false } = {}) {
 }
 
 const TRAINER_TYPES = { schema: 'схема', estimate: 'оценка нагрузки', scenario: 'сценарий', order: 'порядок шагов' };
-const KIND_TITLES = { review: 'Повторение', lesson: 'Урок', trainer: 'Тренажёр', interview: 'Собес', funnel: 'Воронка', livecoding: 'Код', other: 'Блок' };
+const KIND_TITLES = { review: 'Повторение', lesson: 'Урок', trainer: 'Тренажёр', interview: 'Собес', funnel: 'Воронка', livecoding: 'Код', checkpoint: 'Замер', ai: 'Агенты', other: 'Блок' };
 const mentorCmd = (skill, arg) => [
   { label: 'Claude Code', text: `/${skill}${arg ? ' ' + arg : ''}` },
   { label: 'Codex', text: `$${skill}${arg ? ' ' + arg : ''}` },
@@ -553,6 +558,8 @@ function mountCards(el) {
                 `Не вспомнил ${stats[1]}, трудно ${stats[2]}, вспомнил ${stats[3]}, легко ${stats[4]}. Следующие повторения FSRS поставит сам.`,
                 h('button', { class: 'btn', type: 'button', onclick: load }, 'Проверить ещё')
               )
+            : node
+            ? empty('По этой теме сейчас нечего повторять', `Карточки темы ещё не в очереди: новые идут по порядку плана, до ${d?.new_limit ?? 20} в день.`, h('button', { class: 'btn', type: 'button', onclick: () => go('cards') }, 'Все карточки'))
             : empty('Карточек к повторению нет', d && d.new_total > d.new_count ? `Лимит новых на сегодня (${d.new_limit}) выбран. Завтра будут ещё.` : 'Новые карточки появятся, когда агент добавит их в learning/cards или откроются новые узлы.')
         )
       );
@@ -709,7 +716,7 @@ function mountInterview(el) {
           'button',
           { class: 'iv-item', type: 'button', 'aria-current': String(q.id === selected), onclick: () => select(q.id) },
           h('div', { class: 'spread' }, h('span', { class: 'iv-q' }, q.question), h('span', { class: 'freq', title: 'Сколько раз встречался на собесах' }, q.freq ?? '')),
-          h('div', { class: 'row faint small' }, q.level || '', q.node ? `· ${q.node}` : '', grade)
+          h('div', { class: 'row faint small' }, [q.level, q.node].filter(Boolean).join(' · '), grade)
         )
       );
     }
@@ -1010,7 +1017,7 @@ function renderProgress(el, { p, g, lc }, reload) {
     h(
       'section',
       { class: 'panel' },
-      h('div', { class: 'panel-head' }, h('h2', null, 'Компетенции (BKT)'), h('span', { class: 'meta' }, 'p_known, сначала слабые')),
+      h('div', { class: 'panel-head' }, h('h2', null, 'Компетенции'), h('span', { class: 'meta' }, 'оценка владения, сначала слабые')),
       p.competencies.length
         ? p.competencies.map((c) =>
             h(
@@ -1130,7 +1137,8 @@ async function boot() {
   );
   modulesLoaded = true;
   renderTabs();
-  if (current.id !== parseHash().id) route();
+  // «Сегодня» строит кнопки тренажёров и узлов по api.meta: первый рендер был до загрузки meta
+  if (current.id !== parseHash().id || current.id === 'today') route();
 }
 
 route();

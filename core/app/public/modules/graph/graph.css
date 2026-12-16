@@ -85,7 +85,7 @@
 .kg-sec { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
 .kg-sec h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-3); font-weight: 600; }
 .kg-cmd { display: grid; grid-template-columns: 84px 1fr auto; align-items: center; gap: 8px; background: var(--surface-2); border-radius: var(--r-sm); padding: 4px 4px 4px 10px; }
-.kg-cmd code { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kg-cmd code { color: var(--text); overflow-wrap: anywhere; }
 .kg-mastery, .kg-freq { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; }
 .kg-mastery .meter { height: 8px; }
 .kg-comp { display: grid; grid-template-columns: 96px 1fr; gap: 10px; align-items: center; font-size: 13px; }

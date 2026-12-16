@@ -9,10 +9,61 @@ const INPUT_TITLES = {
   peak_factor: 'Пиковый коэффициент',
   cache_hit_ratio: 'Hit-ratio кэша',
   service_rps_per_instance: 'RPS на экземпляр сервиса',
+  requests_per_day: 'Запросов в день',
+  input_tokens: 'Токенов на входе',
+  output_tokens: 'Токенов на выходе',
+  price_input: 'Цена входа за 1 млн токенов',
+  price_output: 'Цена выхода за 1 млн токенов',
+  price_cache_read: 'Цена чтения кэша за 1 млн токенов',
+  cached_share: 'Доля входа из кэша',
+  agent_calls: 'Вызовов агентов в день',
+  base_general: 'База агента общего типа, токенов',
+  base_thin: 'База тонкого агента, токенов',
+  day_total: 'Всего токенов за день',
+  eps: 'Событий в секунду',
+  bytes: 'Размер записи, байт',
+  compression: 'Сжатие, раз',
+  days: 'Дней',
+  partition_mb_s: 'Пропускная способность партиции, МБ/с',
+  items: 'Объектов',
+  item_kb: 'Размер объекта, КБ',
+  hot_share: 'Доля горячих',
+  node_gb: 'Память узла, ГБ',
+  node_tb: 'Диск узла, ТБ',
+  rps: 'RPS',
+  peak_rps: 'RPS в пик',
+  online_share: 'Доля онлайн в пик',
+  msgs_per_user: 'Сообщений на пользователя в день',
+  conns_per_server: 'Соединений на сервер',
+  opens_per_user: 'Открытий на пользователя в день',
+  posters_share: 'Доля публикующих',
+  cpu_ms: 'CPU на запрос, мс',
+  cores: 'Ядер на машину',
+  target_util: 'Целевая загрузка CPU',
+  spare: 'Запасных машин',
+  slo: 'SLO, %',
+  deps: 'Зависимостей',
+  orders_per_day: 'Заказов в день',
+  row_kb: 'Размер строки, КБ',
+  index_overhead: 'Добавка индексов',
+  copies: 'Копий данных',
+  links_per_month: 'Ссылок в месяц',
+  read_write: 'Чтений на 1 запись',
+  years: 'Лет хранения',
 };
 
 function inputTitle(k) {
   return INPUT_TITLES[k] || k.replace(/_/g, ' ');
+}
+
+// value / answer -> «больше ответа в 1,43 раза» или «меньше ответа в 12 раз»
+function missText(ratio) {
+  if (!ratio) return '';
+  const raw = ratio >= 1 ? ratio : 1 / ratio;
+  const k = raw >= 10 ? Math.round(raw) : Math.round(raw * 10) / 10;
+  const n = k % 100;
+  const word = !Number.isInteger(k) || (n % 10 >= 2 && n % 10 <= 4 && (n < 12 || n > 14)) ? 'раза' : 'раз';
+  return `: ${ratio >= 1 ? 'больше' : 'меньше'} ответа в ${fmtNum(k, 1)} ${word}`;
 }
 
 function scoreLine(score, text) {
@@ -76,7 +127,7 @@ export function mountEstimate(el, trainer, ctx) {
       inputs[i].disabled = true;
       fill(rows[i], 
         h('div', { class: `qz-verdict ${it.ok ? 'ok' : 'bad'}` },
-          it.ok ? 'Верно' : it.empty ? 'Нет ответа' : `Мимо: ${it.ratio != null ? `в ${fmtNum(it.ratio, 2)} раза от ответа` : ''}`,
+          it.ok ? 'Верно' : it.empty ? 'Нет ответа' : `Мимо${missText(it.ratio)}`,
           h('span', { class: 'faint' }, ` · ответ ≈ ${fmtNum(it.answer, 2)} ${it.unit}, допуск ±${Math.round(it.tolerance * 100)} %`)),
         it.explain ? h('p', { class: 'small muted' }, it.explain) : null);
     });
