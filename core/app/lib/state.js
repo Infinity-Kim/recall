@@ -810,7 +810,7 @@ class Recall {
       const pctBest = Math.round(best * 100);
       const text =
         r.n > 1 && first != null && first < best
-          ? `${lc ? 'Задача' : 'Тренажёр'} «${title}»: первая попытка ${Math.round(first * 100)} %, сейчас ${pctBest} % за ${r.n} попыток`
+          ? `${lc ? 'Задача' : 'Тренажёр'} «${title}»: первая попытка ${Math.round(first * 100)} %, сейчас ${pctBest} % за ${plural(r.n, "попытку", "попытки", "попыток")}`
           : `${lc ? 'Задача' : 'Тренажёр'} «${title}»: решил сам, ${pctBest} %`;
       items.push({ kind: lc ? 'livecoding' : 'trainer', id: r.trainer_id, ts: r.last_ts, before: first, after: best, text });
     }
