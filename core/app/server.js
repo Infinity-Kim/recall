@@ -190,6 +190,8 @@ function buildRoutes(r) {
   add('GET', '/api/events', (c) => r.events({ kind: q(c, 'kind'), limit: Number(q(c, 'limit', 50)) }));
   add('POST', '/api/events', (c) => r.event(c.body?.kind, c.body?.payload));
   add('GET', '/api/progress', () => r.progress());
+  add('GET', '/api/readiness', () => r.readiness());
+  add('GET', '/api/plan/:day', (c) => r.planGet(c.params.day));
   add('GET', '/api/growth', (c) => r.growth({ limit: Number(q(c, 'limit', 20)) }));
   add('GET', '/api/livecoding', () => r.livecodingList());
   add('GET', '/api/livecoding/:id', (c) => r.livecodingShow(c.params.id));

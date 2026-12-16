@@ -39,7 +39,12 @@ window.RecallApp.register({
 `lib/schema-*.js` может экспортировать `routes = {'POST /api/schema/check': (ctx) => result}`; `ctx = {params, query, body, recall, dir}`. Сервер подключит их при старте.
 
 ## Команды state (JSON)
-`today`, `due`, `review <id> <1-4>`, `cards [add]`, `graph`, `node <id>`, `trainers`, `trainer <id>`, `attempts`, `attempt add <trainer_id> <json>`, `tracker list|add|move|update|remove`, `interview next|list|show|grade`, `event`, `events`, `livecoding [id]`, `growth`, `seed-mistakes <json>`, `reflect <json>`, `progress`, `health`. Полный список - `state help`.
+`today`, `due`, `review <id> <1-4>`, `cards [add]`, `graph`, `node <id>`, `trainers`, `trainer <id>`, `attempts`, `attempt add <trainer_id> <json>`, `tracker list|add|move|update|remove`, `interview next|list|show|grade`, `event`, `events`, `livecoding [id]`, `growth`, `seed-mistakes <json>`, `reflect <json>`, `progress`, `health`, `readiness`, `plan get|set|reset <n>`. Полный список - `state help`.
+
+## Готовность и перестройка плана
+- `state readiness` и `GET /api/readiness`: readiness = sum(w*mastery)/sum(w), шанс оффера - Монте-Карло (детерминированный seed), разбивка по секциям, топ-10 тем по недобору w*(1-mastery). Веса и параметры собеса - `learning/readiness.json`, без файла - `interview_freq` узлов графа.
+- `progress/plan_overrides.json`: `{"version":1,"days":{"<n>":{день как в curriculum}},"log":[{ts,day,action,reason}]}`. День из overrides полностью заменяет день curriculum в `today`. Пишет только `state plan set <n> '<json>' --reason "..."` и `state plan reset <n>` (атомарно, битый файл - ошибка без перезаписи).
+- Правило схемы `{"kind":"latency","max_ms":200,"path":"read","from_turn":2}`: нарушение, если p99 при x1 выше max_ms. Пока виток тренажёра меньше from_turn, правило не в счёте и показывается подсказкой (`deferred` в ответе validate).
 
 - `seed-mistakes` - ошибки ученика в карточки FSRS: `[{"mistake":"...","fix":"...","node":"net.http","priority":"high|medium|periodic","topic":"..."}]` -> `learning/cards/mistakes.json` (теги `mistake`, приоритет) и `progress/mistakes_log.json`. Повторный засев обновляет, а не дублирует. Карточки `high` идут первыми среди новых.
 - `growth` - доказательства роста: тренажёры и задачи, решённые самим (первая попытка -> лучшая), рост p_known компетенций от первого дневного снимка (`competency_history`), рост оценки на вопросах собеса, старые ошибки, которые теперь вспоминаются.

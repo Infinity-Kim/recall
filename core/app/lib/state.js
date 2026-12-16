@@ -9,6 +9,7 @@ const { openDb, tx } = require('./db');
 const { Content } = require('./content');
 const fsrs = require('./fsrs');
 const { computeMastery, MASTERED, normScore } = require('./mastery');
+const { computeReadiness } = require('./readiness');
 const { writeJsonAtomic, readJsonSafe, localDate, startOfLocalDay, parseJsonArg, DAY_MS } = require('./util');
 
 const PLAN_DAYS = 30;
@@ -145,10 +146,113 @@ class Recall {
     };
   }
 
+  /** День плана: из progress/plan_overrides.json (полная замена дня), иначе из curriculum. */
   curriculumDay(day) {
+    const o = this.planOverrides();
+    const od = o.value && o.value.days[String(day)];
+    if (od) return od;
+    return this.curriculumOnlyDay(day);
+  }
+
+  curriculumOnlyDay(day) {
     const cur = this.content.curriculum().value || {};
     if (!Array.isArray(cur.days)) return null;
     return cur.days.find((d) => Number(d.day) === day) || cur.days[day - 1] || null;
+  }
+
+  planOverridesFile() {
+    return path.join(this.dir, 'progress', 'plan_overrides.json');
+  }
+
+  /**
+   * progress/plan_overrides.json: {version:1, days:{"<n>": день как в curriculum}, log:[{ts, day, action, reason}]}.
+   * strict - битый файл даёт UserError (команды plan), иначе {error} и план из curriculum.
+   */
+  planOverrides({ strict = false } = {}) {
+    const file = this.planOverridesFile();
+    const r = readJsonSafe(file, null);
+    let error = r.error || null;
+    const v = r.value;
+    if (!error && v != null && (typeof v !== 'object' || Array.isArray(v) || (v.days != null && (typeof v.days !== 'object' || Array.isArray(v.days))) || (v.log != null && !Array.isArray(v.log)))) {
+      error = 'ожидался {"version":1,"days":{"<n>":{...}},"log":[...]}';
+    }
+    if (!error && v && v.days) {
+      const bad = Object.entries(v.days).find(([k, d]) => !/^[1-9]\d*$/.test(k) || !d || typeof d !== 'object' || Array.isArray(d));
+      if (bad) error = `days["${bad[0]}"]: ключ - номер дня, значение - объект дня`;
+    }
+    if (error) {
+      if (strict) throw new UserError(`progress/plan_overrides.json: не разобрать, файл не изменён (${error})`);
+      return { value: null, error: `progress/plan_overrides.json: не разобрать, план дня взят из curriculum (${error})` };
+    }
+    if (v == null) return { value: null, missing: true };
+    return { value: { ...v, version: v.version ?? 1, days: v.days || {}, log: v.log || [] } };
+  }
+
+  /** Причина перестройки дня: последняя запись set в log для дня. */
+  planOverrideInfo(day, o = this.planOverrides()) {
+    const d = o.value && o.value.days[String(day)];
+    if (!d) return null;
+    const last = [...o.value.log].reverse().find((e) => e && Number(e.day) === day && (e.action || 'set') === 'set');
+    return { reason: (last && last.reason) || d.reason || null, ts: (last && last.ts) || null };
+  }
+
+  planDayArg(n) {
+    const day = Number(n);
+    if (!Number.isInteger(day) || day < 1) throw new UserError('номер дня - целое число от 1');
+    return day;
+  }
+
+  planGet(n) {
+    const day = this.planDayArg(n);
+    const o = this.planOverrides({ strict: true });
+    const od = o.value && o.value.days[String(day)];
+    if (od) return { day, source: 'plan_overrides', override: this.planOverrideInfo(day, o), plan: od };
+    const cd = this.curriculumOnlyDay(day);
+    return { day, source: cd ? 'curriculum' : null, override: null, plan: cd };
+  }
+
+  planSet(n, dayObj, reason) {
+    const day = this.planDayArg(n);
+    if (!dayObj || typeof dayObj !== 'object' || Array.isArray(dayObj)) throw new UserError('день - JSON-объект как в curriculum: {"title":"...","nodes":[...],"blocks":[...]}');
+    if (dayObj.day != null && Number(dayObj.day) !== day) throw new UserError(`в JSON day = ${dayObj.day}, а в команде ${day}`);
+    if (dayObj.nodes != null && !(Array.isArray(dayObj.nodes) && dayObj.nodes.every((x) => typeof x === 'string'))) throw new UserError('nodes - массив id узлов');
+    if (dayObj.blocks != null && !(Array.isArray(dayObj.blocks) && dayObj.blocks.every((b) => b && typeof b === 'object' && !Array.isArray(b)))) throw new UserError('blocks - массив объектов {kind,title,minutes,...}');
+    const why = typeof reason === 'string' ? reason.trim() : '';
+    if (!why) throw new UserError('нужна причина: --reason "..."');
+    const o = this.planOverrides({ strict: true });
+    const data = o.value || { version: 1, days: {}, log: [] };
+    const plan = { ...dayObj, day };
+    const ts = this.now().toISOString();
+    const out = { ...data, days: { ...data.days, [String(day)]: plan }, log: [...data.log, { ts, day, action: 'set', reason: why }] };
+    writeJsonAtomic(this.planOverridesFile(), out);
+    this.event('plan.override', { day, action: 'set', reason: why });
+    return { day, source: 'plan_overrides', override: { reason: why, ts }, plan };
+  }
+
+  planReset(n, reason) {
+    const day = this.planDayArg(n);
+    const o = this.planOverrides({ strict: true });
+    if (!o.value || !o.value.days[String(day)]) return { day, removed: false, source: this.curriculumOnlyDay(day) ? 'curriculum' : null };
+    const days = { ...o.value.days };
+    delete days[String(day)];
+    const why = typeof reason === 'string' && reason.trim() ? reason.trim() : 'возврат к curriculum';
+    writeJsonAtomic(this.planOverridesFile(), { ...o.value, days, log: [...o.value.log, { ts: this.now().toISOString(), day, action: 'reset', reason: why }] });
+    this.event('plan.override', { day, action: 'reset', reason: why });
+    return { day, removed: true, source: this.curriculumOnlyDay(day) ? 'curriculum' : null };
+  }
+
+  /** Готовность к собесу и шанс оффера по learning/readiness.json (нет файла - веса из interview_freq). */
+  readiness(snap = this.snapshot()) {
+    const file = path.join(this.dir, 'learning', 'readiness.json');
+    const r = readJsonSafe(file, null);
+    const warnings = [];
+    let config = null;
+    if (r.error) warnings.push(`learning/readiness.json: не разобрать JSON, веса из interview_freq (${r.error})`);
+    else if (r.value != null && (typeof r.value !== 'object' || Array.isArray(r.value))) warnings.push('learning/readiness.json: ожидался объект, веса из interview_freq');
+    else config = r.value;
+    const res = computeReadiness({ graph: snap.graph, mastery: snap.mastery, config, source: config ? 'learning/readiness.json' : null });
+    res.warnings = [...warnings, ...res.warnings];
+    return res;
   }
 
   todayNodes(snap, day, curDay) {
@@ -221,7 +325,9 @@ class Recall {
   today() {
     const snap = this.snapshot();
     const info = this.dayInfo();
-    const curDay = this.curriculumDay(info.day);
+    const overrides = this.planOverrides();
+    const curDay = (overrides.value && overrides.value.days[String(info.day)]) || this.curriculumOnlyDay(info.day);
+    const planOverride = this.planOverrideInfo(info.day, overrides);
     const todayNodes = this.todayNodes(snap, info.day, curDay);
     const todayIds = new Set(todayNodes.map((n) => n.id));
     const due = this.due({ limit: 10, snap, todayIds });
@@ -250,6 +356,8 @@ class Recall {
       title: curDay?.title || null,
       goal: curDay?.goal || null,
       plan: { minutes, blocks },
+      plan_source: planOverride ? 'plan_overrides' : curDay ? 'curriculum' : 'auto',
+      plan_override: planOverride,
       nodes_today: todayNodes.map((n) => this.nodeBrief(snap, n)),
       review: { due: due.due_count, new: due.new_count, cards: due.cards.map(cardBriefForList) },
       next_lesson: this.nodeBrief(snap, lesson),
@@ -267,7 +375,7 @@ class Recall {
       progress: this.nodeStatusCounts(snap),
       livecoding: this.livecodingOfDay(snap, info.day, curDay, todayIds),
       growth: this.growth({ snap, limit: 6 }),
-      warnings: snap.errors,
+      warnings: overrides.error ? [...snap.errors, overrides.error] : snap.errors,
     };
   }
 
@@ -1239,6 +1347,10 @@ const HELP = {
     'reflect <json>': 'добавить запись рефлексии: {"text":"..."}',
     progress: 'компетенции, повторения, рефлексия, ошибки',
     health: 'что найдено в обучалке и ошибки разбора',
+    readiness: 'готовность к собесу, шанс оффера (Монте-Карло), разбивка по секциям, топ-10 тем, что тянут вниз',
+    'plan get <n>': 'день плана n: из progress/plan_overrides.json или curriculum',
+    "plan set <n> '<json дня>' --reason \"...\"": 'перестроить день n целиком (атомарно, запись в log)',
+    'plan reset <n> [--reason "..."]': 'убрать перестройку дня n, вернуть curriculum',
   },
 };
 
@@ -1340,6 +1452,19 @@ function dispatch(r, argv, cwd) {
       return r.progress();
     case 'health':
       return r.health();
+    case 'readiness':
+      return r.readiness();
+    case 'plan':
+      switch (sub) {
+        case 'get':
+          return r.planGet(need(x, 'plan get <n>'));
+        case 'set':
+          return r.planSet(need(x, "plan set <n> '<json дня>' --reason \"...\""), parseJsonArg(need(y, 'нужен JSON дня'), cwd), typeof a.reason === 'string' ? a.reason : '');
+        case 'reset':
+          return r.planReset(need(x, 'plan reset <n>'), typeof a.reason === 'string' ? a.reason : '');
+        default:
+          throw new UserError('plan get <n> | plan set <n> <json> --reason "..." | plan reset <n>');
+      }
     default:
       throw new UserError(`неизвестная команда: ${cmd}. Список: recall state help`);
   }

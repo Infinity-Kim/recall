@@ -544,6 +544,8 @@ export function mountSchemaEditor(el, trainer, ctx) {
         });
         return item;
       }),
+      ...(r.deferred || []).map((d) => h('div', { class: 'se-hint small' },
+        `С витка ${d.from_turn} проверяется: ${d.message}. ${d.would_pass ? 'Сейчас укладываешься.' : `Сейчас нет${d.details && d.details.length ? `: ${d.details[0]}` : ''}.`} На этом витке в счёт не идёт.`)),
       warns.length ? h('details', { class: 'small' }, h('summary', { class: 'muted' }, `Замечания: ${warns.length}`), h('ul', { class: 'muted' }, ...warns.map((x) => h('li', null, x.message)))) : null,
       st.hints.size ? h('p', { class: 'faint small' }, `Подсказок открыто: ${st.hints.size}`) : null);
   }
@@ -620,6 +622,7 @@ export function mountSchemaEditor(el, trainer, ctx) {
     };
     fill(debrief, h('div', { class: 'panel stack' },
       h('div', { class: 'spread' }, h('h2', null, 'Разбор'), h('span', { class: `badge num ${res.score >= 80 ? 'good' : res.score >= 50 ? 'warn' : 'bad'}` }, `счёт ${res.score} %`)),
+      res.deferred && res.deferred.length ? h('p', { class: 'small muted' }, ...res.deferred.map((d) => `С витка ${d.from_turn}: ${d.message}${d.would_pass ? ' - уже укладываешься' : ' - пока нет'}. `)) : null,
       res.violations.length ? h('div', null, h('h3', null, 'Что осталось'), h('ul', null, ...res.violations.map((v) => h('li', null, v.message, v.hint ? h('span', { class: 'muted' }, ` - ${v.hint}`) : null)))) : h('p', { class: 'se-good' }, 'Все правила выполнены.'),
       trainer.debrief ? h('div', null, h('h3', null, 'Разбор решения'), md(trainer.debrief)) : null,
       trainer.reference ? h('div', { class: 'se-cmp' }, mini(st.schema, 'Твоя схема'), mini(autoLayout(trainer.reference), 'Эталон')) : null,

@@ -317,3 +317,7 @@ details.panel[open] summary { margin-bottom: 8px; }
   .plan-row > :first-child { grid-column: 1 / -1; display: flex; gap: 8px; align-items: baseline; }
   .rate { grid-template-columns: repeat(2, 1fr); }
 }
+.readiness-panel h2 { font-size: 1.05rem; }
+.readiness-gaps { margin: 6px 0 4px; padding-left: 20px; }
+.readiness-gaps li { margin: 2px 0; }
+.plan-override { margin-top: 6px; }

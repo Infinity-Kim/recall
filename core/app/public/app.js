@@ -275,13 +275,20 @@ function renderToday(el, t) {
           null,
           h('div', { class: 'day-num' }, `День ${t.day} из ${t.total}`, t.overdue_days ? ` - план закончился ${t.overdue_days} дн. назад` : ''),
           h('h1', null, t.title || 'План дня'),
-          t.goal ? h('p', { class: 'muted' }, t.goal) : null
+          t.goal ? h('p', { class: 'muted' }, t.goal) : null,
+          t.plan_override ? h('p', { class: 'plan-override small' }, h('span', { class: 'badge warn' }, 'план перестроен'), t.plan_override.reason ? ` ${t.plan_override.reason}` : '') : null
         ),
         h('div', { class: 'faint small num' }, `Цель - оффер к ${date(t.goal_date)}, осталось ${pl(t.days_left, 'день', 'дня', 'дней')}`)
       ),
       bar
     )
   );
+
+  const rdPanel = readinessPanel(t.readiness_view);
+  if (rdPanel) {
+    rdPanel.style.marginTop = '16px';
+    el.append(rdPanel);
+  }
 
   const grid = h('div', { class: 'grid grid-main', style: { marginTop: '16px' } });
   el.append(grid);
@@ -445,6 +452,43 @@ function planAction(b, t) {
   }
 }
 
+/** Плашка готовности: readiness, шанс оффера, топ-3 темы, что тянут вниз (ссылки в граф). */
+function readinessPanel(rd) {
+  if (!rd || rd.readiness == null) return null;
+  const top = (rd.top_gaps || []).slice(0, 3);
+  const cls = rd.ready ? 'good' : rd.readiness >= 0.6 ? 'warn' : 'bad';
+  return h(
+    'section',
+    { class: 'panel readiness-panel' },
+    h(
+      'div',
+      { class: 'panel-head' },
+      h('h2', null, `Готовность к собесу: ${pct(rd.readiness)}, шанс оффера: ${pct(rd.p_offer)}`),
+      h('span', { class: `badge ${cls}` }, rd.ready ? 'можно на отклики' : `цель: готовность ${pct(rd.threshold.ready)}, оффер ${pct(rd.threshold.p_offer)}`)
+    ),
+    top.length
+      ? h(
+          'div',
+          null,
+          h('div', { class: 'faint small' }, 'Сильнее всего тянут вниз:'),
+          h(
+            'ol',
+            { class: 'readiness-gaps' },
+            top.map((g) =>
+              h(
+                'li',
+                null,
+                h('a', { href: `#/graph?node=${encodeURIComponent(g.id)}` }, g.title),
+                h('span', { class: 'faint small num' }, ` - освоено ${pct(g.mastery)}, недобор ${pct(g.gap_share, 1)}`)
+              )
+            )
+          )
+        )
+      : null,
+    h('p', { class: 'faint small' }, `Модель: ${rd.interview.loops} собеса по ${rd.interview.questions} вопросов, проход от ${pct(rd.interview.pass_ratio)} верных, ${rd.interview.runs} прогонов`)
+  );
+}
+
 function growthPanel(g) {
   const s = g.summary;
   const body = g.items.length
@@ -463,7 +507,15 @@ RecallApp.register({
   id: 'today',
   title: 'Сегодня',
   order: 10,
-  mount: (el) => simpleTab(el, () => api.get('/api/today'), renderToday),
+  mount: (el) =>
+    simpleTab(
+      el,
+      async () => {
+        const [t, rd] = await Promise.all([api.get('/api/today'), api.get('/api/readiness').catch(() => null)]);
+        return { ...t, readiness_view: rd };
+      },
+      renderToday
+    ),
 });
 
 // ── Карточки ────────────────────────────────────────────
@@ -977,8 +1029,13 @@ RecallApp.register({
 });
 
 // ── Прогресс ────────────────────────────────────────────
-function renderProgress(el, { p, g, lc }, reload) {
+function renderProgress(el, { p, g, lc, rd }, reload) {
   el.append(h('h1', { style: { marginBottom: '12px' } }, 'Прогресс'));
+  const rdPanel = readinessPanel(rd);
+  if (rdPanel) {
+    rdPanel.style.marginBottom = '16px';
+    el.append(rdPanel);
+  }
   const stat = (label, value, sub) => h('div', { class: 'stat' }, h('div', { class: 'stat-label' }, label), h('div', { class: 'stat-value' }, value), sub ? h('div', { class: 'stat-sub' }, sub) : null);
   el.append(
     h(
@@ -1115,8 +1172,8 @@ RecallApp.register({
     simpleTab(
       el,
       async () => {
-        const [p, g, lc] = await Promise.all([api.get('/api/progress'), api.get('/api/growth'), api.get('/api/livecoding')]);
-        return { p, g, lc };
+        const [p, g, lc, rd] = await Promise.all([api.get('/api/progress'), api.get('/api/growth'), api.get('/api/livecoding'), api.get('/api/readiness').catch(() => null)]);
+        return { p, g, lc, rd };
       },
       renderProgress,
       { keepOnOwn: false }

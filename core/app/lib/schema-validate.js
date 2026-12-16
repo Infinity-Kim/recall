@@ -453,6 +453,24 @@
     return n.type === t;
   }
 
+  /** Поле правила: верхний уровень, затем params. */
+  function ruleField(rule, k) {
+    if (rule[k] !== undefined) return rule[k];
+    return rule.params ? rule.params[k] : undefined;
+  }
+
+  function latencyParams(rule, trainer) {
+    const limit = num(ruleField(rule, 'max_ms'), num(ruleField(rule, 'p99_ms'), num(trainer && trainer.requirements && trainer.requirements.p99_ms, null)));
+    return { limit, path: ruleField(rule, 'path') === 'write' ? 'write' : 'read' };
+  }
+
+  /** Правило с from_turn не оценивается, пока виток тренажёра (trainer.turn, нет - 1) меньше from_turn. */
+  function ruleDeferred(rule, trainer) {
+    const from = num(ruleField(rule, 'from_turn'), null);
+    if (from == null) return false;
+    return num(trainer && trainer.turn, 1) < from;
+  }
+
   /** Проверка одного правила. Возвращает {ok, details:[{message, nodes, edges}]} */
   function checkRule(rule, g, sim, trainer) {
     const p = rule.params || {};
@@ -526,10 +544,13 @@
         return details.length ? { ok: false, details } : okRes;
       }
       case 'latency': {
-        const limit = num(p.p99_ms, num(trainer && trainer.requirements && trainer.requirements.p99_ms, null));
-        if (limit == null || sim.p99_read_ms == null) return okRes;
-        if (sim.p99_read_ms <= limit) return okRes;
-        return fail(`p99 чтения ${round(sim.p99_read_ms)} мс при цели ${limit} мс`, { nodes: sim.p99_read_path });
+        // {kind:"latency", max_ms, path?:"read"|"write", from_turn?} или старое params.p99_ms; симуляция при x1
+        const lp = latencyParams(rule, trainer);
+        if (lp.limit == null) return okRes;
+        const got = lp.path === 'write' ? sim.p99_write_ms : sim.p99_read_ms;
+        if (got == null || got <= lp.limit) return okRes;
+        const what = lp.path === 'write' ? 'записи' : 'чтения';
+        return fail(`p99 ${what} ${round(got)} мс при цели ${lp.limit} мс`, { nodes: lp.path === 'write' ? sim.p99_write_path : sim.p99_read_path });
       }
       case 'writes_to_primary': {
         const details = [];
@@ -584,9 +605,24 @@
     const rules = (trainer && trainer.rules) || [];
     const violations = [];
     const passed = [];
+    const deferred = [];
     let wTotal = 0;
     let wOk = 0;
     for (const rule of rules) {
+      if (ruleDeferred(rule, trainer)) {
+        // не в счёте: только подсказка, что будет проверяться на следующем витке
+        const res = checkRule(rule, g, sim, trainer);
+        deferred.push({
+          rule_id: rule.id,
+          kind: rule.kind,
+          from_turn: num(ruleField(rule, 'from_turn'), null),
+          message: rule.message || (rule.kind === 'latency' ? `p99 ${latencyParams(rule, trainer).path === 'write' ? 'записи' : 'чтения'} не выше ${latencyParams(rule, trainer).limit} мс` : rule.kind),
+          hint: rule.hint || null,
+          would_pass: !res.skipped && res.ok,
+          details: res.ok ? [] : res.details.map((d) => d.message),
+        });
+        continue;
+      }
       const res = checkRule(rule, g, sim, trainer);
       if (res.skipped) { structure.push({ code: 'unknown_rule', level: 'warn', message: res.details[0].message }); continue; }
       const w = num(rule.weight, 1);
@@ -611,6 +647,7 @@
       score,
       passed,
       violations,
+      deferred,
       structure: structure.concat(sim.warnings.map((w) => ({ ...w, level: 'warn' }))),
       sim,
     };
